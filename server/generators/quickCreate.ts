@@ -80,6 +80,17 @@ function getSizeDimensions(preset: SizePreset): SizeDimensions {
   return SIZE_PRESETS[preset] || SIZE_PRESETS["8.5x11-portrait"];
 }
 
+export function getQuickCreatePageSizePoints(preset: SizePreset): {
+  width: number;
+  height: number;
+} {
+  const dimensions = getSizeDimensions(preset);
+  return {
+    width: (dimensions.width / 300) * 72,
+    height: (dimensions.height / 300) * 72,
+  };
+}
+
 // ─── Page Context ─────────────────────────────────────────────────────────────
 
 // Inlined to keep the Railway build self-contained; no separate policy module is required.
@@ -1041,13 +1052,23 @@ export async function generateCompositionImage(
   referenceMappingMode: QuickCreateReferenceMappingMode = "guidance",
   imageSize: ImageGenerationSize = getImageGenerationSize(
     SIZE_PRESETS["8.5x11-portrait"]
-  )
+  ),
+  policy: {
+    models?: string[];
+    maxAttemptsPerModel?: number;
+    timeoutMs?: number;
+  } = {}
 ): Promise<Buffer> {
   assertReferenceImageCount(referenceImages, expectedReferenceImageCount);
   let lastError: unknown;
+  const models = policy.models ?? IMAGE_MODELS;
+  const maxAttempts = policy.maxAttemptsPerModel ?? IMAGE_GENERATION_ATTEMPTS;
+  const signal = policy.timeoutMs
+    ? AbortSignal.timeout(policy.timeoutMs)
+    : undefined;
 
-  for (const model of IMAGE_MODELS) {
-    for (let attempt = 1; attempt <= IMAGE_GENERATION_ATTEMPTS; attempt++) {
+  for (const model of models) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         let response: Response;
         if (referenceImages.length > 0) {
@@ -1083,6 +1104,7 @@ export async function generateCompositionImage(
               Authorization: `Bearer ${ENV.openaiApiKey}`,
             },
             body: formData,
+            ...(signal ? { signal } : {}),
           });
         } else {
           response = await fetch(
@@ -1100,6 +1122,7 @@ export async function generateCompositionImage(
                 quality: "high",
                 size: imageSize,
               }),
+              ...(signal ? { signal } : {}),
             }
           );
         }
@@ -1118,11 +1141,11 @@ export async function generateCompositionImage(
         return Buffer.from(b64, "base64");
       } catch (error) {
         lastError = error;
-        if (attempt === IMAGE_GENERATION_ATTEMPTS) break;
+        if (attempt === maxAttempts) break;
 
         const message = error instanceof Error ? error.message : String(error);
         console.warn(
-          `${model} composition image attempt ${attempt} of ${IMAGE_GENERATION_ATTEMPTS} failed: ${message}`
+          `${model} composition image attempt ${attempt} of ${maxAttempts} failed: ${message}`
         );
         await wait(1000 * 2 ** (attempt - 1));
       }
@@ -1210,6 +1233,43 @@ async function generateColoringPage(
     .png()
     .toBuffer();
 
+  return resizeQuickCreatePageImage(cleaned, dims.width, dims.height);
+}
+
+/**
+ * Book Mode uses the same coloring-image prompt, model request settings,
+ * threshold cleanup, and page-canvas fit as Quick Create, but permits only one
+ * provider request for each persisted attempt. The caller owns the sole retry.
+ */
+export async function generateBookModeColoringPage(
+  imagePrompt: string,
+  sizePreset: SizePreset,
+  attemptNumber: number,
+  timeoutMs: number
+): Promise<Buffer> {
+  if (!Number.isInteger(attemptNumber) || attemptNumber < 1 || attemptNumber > 2) {
+    throw new Error("Book Mode image attempt must be 1 or 2.");
+  }
+  const dims = getSizeDimensions(sizePreset);
+  const imageSize = getImageGenerationSize(dims);
+  const coloringPrompt = `${imagePrompt}. Style requirements: pure black-and-white line art coloring page, thick clean outlines only, no shading, no gray tones, no color fills, no background textures, high-contrast black lines on a pure white background, exceptionally crisp vector-like edges, sharply defined subjects, premium professional coloring-book quality suitable for high-resolution printing. Negative requirements: ${COLORING_NEGATIVE_PROMPT}.`;
+  const model = IMAGE_MODELS[Math.min(attemptNumber - 1, IMAGE_MODELS.length - 1)];
+  const rawBuffer = await generateCompositionImage(
+    coloringPrompt,
+    [],
+    0,
+    false,
+    "guidance",
+    imageSize,
+    { models: [model], maxAttemptsPerModel: 1, timeoutMs }
+  );
+  const cleaned = await sharp(rawBuffer)
+    .flatten({ background: "#ffffff" })
+    .grayscale()
+    .threshold(COLORING_LINE_THRESHOLD)
+    .sharpen()
+    .png()
+    .toBuffer();
   return resizeQuickCreatePageImage(cleaned, dims.width, dims.height);
 }
 

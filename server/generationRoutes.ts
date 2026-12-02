@@ -6,6 +6,7 @@
  * POST /api/upload-image - Upload an image (base64) to storage
  */
 import { Router, Request, Response } from "express";
+import { BOOK_MODE_MAX_PAGE_ATTEMPTS } from "@shared/bookMode";
 import { getJob, getJobPublicState } from "./jobs";
 import {
   createBrainTrainingJob, processBrainTrainingChunk,
@@ -22,8 +23,117 @@ import {
   enhanceUpscale, enhanceRestyle, enhanceReimagine,
 } from "./generators";
 import { storagePut } from "./storage";
+import { BookModeStoreError } from "./bookModeStore";
+import {
+  BookModeError,
+  createBookModeRun,
+  finalizeBookModeRun,
+  generateBookModePageAttempt,
+  generateBookModePlan,
+  getLatestBookModeRun,
+  getBookModeRun,
+  resumeBookModeRun,
+  stopBookModeRun,
+} from "./generators/bookMode";
 
 export const generationRouter = Router();
+
+function sendBookModeError(res: Response, error: unknown): void {
+  if (error instanceof BookModeStoreError) {
+    res.status(error.statusCode).json({ error: error.message });
+    return;
+  }
+  if (error instanceof BookModeError) {
+    res.status(error.statusCode).json({
+      error: error.message,
+      ...(error.run ? { run: error.run } : {}),
+    });
+    return;
+  }
+  res.status(500).json({
+    error: error instanceof Error ? error.message : "Book Mode request failed.",
+  });
+}
+
+// ===== Book Mode: plan first, explicit GO, one persisted page attempt at a time =====
+generationRouter.post("/api/book-mode/plan", async (req: Request, res: Response) => {
+  try {
+    res.json(await generateBookModePlan(req.body));
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.post("/api/book-mode/runs", async (req: Request, res: Response) => {
+  try {
+    const run = await createBookModeRun(req.body);
+    res.status(201).json({ run });
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.get("/api/book-mode/runs/latest", async (_req: Request, res: Response) => {
+  try {
+    res.json({ run: await getLatestBookModeRun() });
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.get("/api/book-mode/runs/:id", async (req: Request, res: Response) => {
+  try {
+    res.json({ run: await getBookModeRun(req.params.id) });
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.post("/api/book-mode/runs/:id/stop", async (req: Request, res: Response) => {
+  try {
+    res.json({ run: await stopBookModeRun(req.params.id) });
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.post("/api/book-mode/runs/:id/resume", async (req: Request, res: Response) => {
+  try {
+    res.json({ run: await resumeBookModeRun(req.params.id) });
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.post("/api/book-mode/runs/:id/pages/:pageNumber/attempt", async (req: Request, res: Response) => {
+  const pageNumber = Number(req.params.pageNumber);
+  try {
+    res.json({ run: await generateBookModePageAttempt(req.params.id, pageNumber) });
+  } catch (error) {
+    if (error instanceof BookModeError) {
+      const page = error.run?.pages[pageNumber - 1];
+      res.status(error.statusCode).json({
+        error: error.message,
+        ...(error.run ? { run: error.run } : {}),
+        retryAvailable: Boolean(
+          page &&
+            page.status === "pending" &&
+            page.attempts < BOOK_MODE_MAX_PAGE_ATTEMPTS
+        ),
+      });
+      return;
+    }
+    sendBookModeError(res, error);
+  }
+});
+
+generationRouter.post("/api/book-mode/runs/:id/finalize", async (req: Request, res: Response) => {
+  try {
+    res.json({ run: await finalizeBookModeRun(req.params.id) });
+  } catch (error) {
+    sendBookModeError(res, error);
+  }
+});
 
 // ===== Image Upload Endpoint =====
 generationRouter.post("/api/upload-image", async (req: Request, res: Response) => {
