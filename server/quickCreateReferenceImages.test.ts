@@ -9,6 +9,7 @@ import {
   buildScriptoriumUserPrompt,
   normalizeQuickCreateOptions,
   SCRIPTORIUM_IMAGE_MODEL,
+  summarizeQuickCreateImageUsage,
   type QuickCreateOptions,
   type QuickCreateReferenceImage,
 } from "./generators/quickCreate";
@@ -46,9 +47,9 @@ function options(
   };
 }
 
-describe("Quick Create six-image ordered process references", () => {
-  it("accepts each active count from one through six and forces one diagram page", () => {
-    for (let count = 1; count <= 6; count++) {
+describe("Quick Create ten-image ordered process references", () => {
+  it("accepts each active count from one through ten and forces one diagram page", () => {
+    for (let count = 1; count <= 10; count++) {
       const normalized = normalizeQuickCreateOptions(
         options(
           Array.from({ length: count }, (_, index) => reference(index + 1))
@@ -60,8 +61,8 @@ describe("Quick Create six-image ordered process references", () => {
     }
   });
 
-  it.each([7, 8])(
-    "rejects %i references at the server during the six-image rollout",
+  it.each([11, 12])(
+    "rejects %i references beyond the ten-image limit",
     count => {
       expect(() =>
         normalizeQuickCreateOptions(
@@ -69,7 +70,7 @@ describe("Quick Create six-image ordered process references", () => {
             Array.from({ length: count }, (_, index) => reference(index + 1))
           )
         )
-      ).toThrow("Use no more than 6 reference images");
+      ).toThrow("Use no more than 10 reference images");
     }
   );
 
@@ -87,25 +88,25 @@ describe("Quick Create six-image ordered process references", () => {
     ).toThrow("step description must be 200 characters or fewer");
   });
 
-  it("allows six prepared photos above the old 16 MiB aggregate cap", () => {
+  it("allows ten prepared photos within the 35 MiB aggregate cap", () => {
     const threeMiB = Buffer.alloc(3 * 1024 * 1024).toString("base64");
     const normalized = normalizeQuickCreateOptions(
       options(
-        Array.from({ length: 6 }, (_, index) => reference(index + 1, threeMiB))
+        Array.from({ length: 10 }, (_, index) => reference(index + 1, threeMiB))
       )
     );
-    expect(normalized.referenceImages).toHaveLength(6);
+    expect(normalized.referenceImages).toHaveLength(10);
   });
 
-  it("rejects aggregate data above 28 MiB while retaining the five MiB per-file cap", () => {
-    const fiveMiB = Buffer.alloc(5 * 1024 * 1024).toString("base64");
+  it("rejects aggregate data above 35 MiB while retaining the five MiB per-file cap", () => {
+    const fourMiB = Buffer.alloc(4 * 1024 * 1024).toString("base64");
     expect(() =>
       normalizeQuickCreateOptions(
         options(
-          Array.from({ length: 6 }, (_, index) => reference(index + 1, fiveMiB))
+          Array.from({ length: 10 }, (_, index) => reference(index + 1, fourMiB))
         )
       )
-    ).toThrow("Reference images together must be 28 MiB or smaller");
+    ).toThrow("Reference images together must be 35 MiB or smaller");
   });
 
   it("numbers each description against its corresponding photo in both planner and edit prompts", () => {
@@ -165,6 +166,46 @@ describe("Quick Create six-image ordered process references", () => {
     ]);
   });
 
+  it("attaches all eight accepted references to the same image-edit request", () => {
+    const references = Array.from({ length: 8 }, (_, index) =>
+      reference(index + 1)
+    );
+    const form = buildScriptoriumImageEditFormData(
+      "Create one ordered process diagram.",
+      references,
+      SCRIPTORIUM_IMAGE_MODEL,
+      "1024x1536",
+      "process-steps"
+    );
+    const files = form.getAll("image[]") as File[];
+
+    expect(form.get("prompt")).toContain('Photo 8 → Step 8: "Step 8 instruction"');
+    expect(files).toHaveLength(8);
+    expect(files.map(file => file.name)).toEqual(
+      Array.from({ length: 8 }, (_, index) => `reference-${index + 1}.jpg`)
+    );
+  });
+
+  it("maps OpenAI usage to the private per-job token summary", () => {
+    expect(
+      summarizeQuickCreateImageUsage(SCRIPTORIUM_IMAGE_MODEL, 8, {
+        input_tokens: 1400,
+        input_tokens_details: { image_tokens: 1024, text_tokens: 376 },
+        output_tokens: 500,
+        output_tokens_details: { image_tokens: 480, text_tokens: 20 },
+      })
+    ).toEqual({
+      model: SCRIPTORIUM_IMAGE_MODEL,
+      referenceCount: 8,
+      inputTokens: 1400,
+      inputTextTokens: 376,
+      inputImageTokens: 1024,
+      outputTokens: 500,
+      outputTextTokens: 20,
+      outputImageTokens: 480,
+    });
+  });
+
   it("keeps the existing general-reference mode and role guidance unchanged by default", () => {
     const normalized = normalizeQuickCreateOptions({
       customPrompt: "Create a character page",
@@ -198,6 +239,10 @@ describe("Quick Create six-image ordered process references", () => {
   });
 
   it("retains mobile-first layout and 44px keyboard/touch move and remove controls", () => {
+    expect(quickCreateUi).toContain("const MAX_REFERENCE_IMAGES = 10;");
+    expect(quickCreateUi).toContain(
+      "{referenceImages.length}/{MAX_REFERENCE_IMAGES}"
+    );
     expect(quickCreateUi).toContain(
       'className="grid grid-cols-1 lg:grid-cols-2 gap-6"'
     );

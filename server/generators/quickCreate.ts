@@ -291,9 +291,9 @@ export function buildScriptoriumImageRequest(
 const PAGES_PER_CHUNK = 1;
 const MAX_PAGE_COUNT = 30;
 const IMAGE_GENERATION_ATTEMPTS = 3;
-const MAX_REFERENCE_IMAGES = 6;
+const MAX_REFERENCE_IMAGES = 10;
 const MAX_REFERENCE_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_TOTAL_REFERENCE_IMAGE_BYTES = 28 * 1024 * 1024;
+const MAX_TOTAL_REFERENCE_IMAGE_BYTES = 35 * 1024 * 1024;
 const MAX_STEP_DESCRIPTION_LENGTH = 200;
 
 const COLORING_NEGATIVE_PROMPT =
@@ -362,6 +362,46 @@ interface ImageApiResponse {
   data?: Array<{
     b64_json?: string;
   }>;
+  usage?: {
+    input_tokens?: number;
+    input_tokens_details?: {
+      image_tokens?: number;
+      text_tokens?: number;
+    };
+    output_tokens?: number;
+    output_tokens_details?: {
+      image_tokens?: number;
+      text_tokens?: number;
+    };
+  };
+}
+
+export interface QuickCreateImageUsageSummary {
+  model: string;
+  referenceCount: number;
+  inputTokens: number | null;
+  inputTextTokens: number | null;
+  inputImageTokens: number | null;
+  outputTokens: number | null;
+  outputTextTokens: number | null;
+  outputImageTokens: number | null;
+}
+
+export function summarizeQuickCreateImageUsage(
+  model: string,
+  referenceCount: number,
+  usage: NonNullable<ImageApiResponse["usage"]>
+): QuickCreateImageUsageSummary {
+  return {
+    model,
+    referenceCount,
+    inputTokens: usage.input_tokens ?? null,
+    inputTextTokens: usage.input_tokens_details?.text_tokens ?? null,
+    inputImageTokens: usage.input_tokens_details?.image_tokens ?? null,
+    outputTokens: usage.output_tokens ?? null,
+    outputTextTokens: usage.output_tokens_details?.text_tokens ?? null,
+    outputImageTokens: usage.output_tokens_details?.image_tokens ?? null,
+  };
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -537,7 +577,7 @@ function normalizeReferenceImages(
     }
     totalBytes += bytes.length;
     if (totalBytes > MAX_TOTAL_REFERENCE_IMAGE_BYTES) {
-      throw new Error("Reference images together must be 28 MiB or smaller");
+      throw new Error("Reference images together must be 35 MiB or smaller");
     }
 
     if (
@@ -1057,7 +1097,8 @@ export async function generateCompositionImage(
     models?: string[];
     maxAttemptsPerModel?: number;
     timeoutMs?: number;
-  } = {}
+  } = {},
+  onUsage?: (usage: QuickCreateImageUsageSummary) => void
 ): Promise<Buffer> {
   assertReferenceImageCount(referenceImages, expectedReferenceImageCount);
   let lastError: unknown;
@@ -1138,6 +1179,16 @@ export async function generateCompositionImage(
         const b64 = result.data?.[0]?.b64_json;
         if (!b64) throw new Error(`${model} returned no image data`);
 
+        if (referenceImages.length > 0 && result.usage) {
+          const usageSummary = summarizeQuickCreateImageUsage(
+            model,
+            referenceImages.length,
+            result.usage
+          );
+          console.info("Quick Create image API token usage", usageSummary);
+          onUsage?.(usageSummary);
+        }
+
         return Buffer.from(b64, "base64");
       } catch (error) {
         lastError = error;
@@ -1211,7 +1262,8 @@ async function generateColoringPage(
   referenceMappingMode: QuickCreateReferenceMappingMode = "guidance",
   imageSize: ImageGenerationSize = getImageGenerationSize(
     SIZE_PRESETS["8.5x11-portrait"]
-  )
+  ),
+  onUsage?: (usage: QuickCreateImageUsageSummary) => void
 ): Promise<Buffer> {
   const coloringPrompt = `${imagePrompt}. Style requirements: pure black-and-white line art coloring page, thick clean outlines only, no shading, no gray tones, no color fills, no background textures, high-contrast black lines on a pure white background, exceptionally crisp vector-like edges, sharply defined subjects, premium professional coloring-book quality suitable for high-resolution printing. Negative requirements: ${COLORING_NEGATIVE_PROMPT}.`;
 
@@ -1221,7 +1273,9 @@ async function generateColoringPage(
     expectedReferenceImageCount,
     false,
     referenceMappingMode,
-    imageSize
+    imageSize,
+    undefined,
+    onUsage
   );
 
   // Post-process to ensure clean B&W output
@@ -1282,7 +1336,8 @@ async function generateTextHeavyPage(
   referenceMappingMode: QuickCreateReferenceMappingMode = "guidance",
   imageSize: ImageGenerationSize = getImageGenerationSize(
     SIZE_PRESETS["8.5x11-portrait"]
-  )
+  ),
+  onUsage?: (usage: QuickCreateImageUsageSummary) => void
 ): Promise<Buffer> {
   const rawBuffer = await generateCompositionImage(
     imagePrompt,
@@ -1290,7 +1345,9 @@ async function generateTextHeavyPage(
     expectedReferenceImageCount,
     preserveReferenceComposition,
     referenceMappingMode,
-    imageSize
+    imageSize,
+    undefined,
+    onUsage
   );
 
   if (preserveReferenceComposition) {
@@ -1323,6 +1380,10 @@ async function generateQuickCreatePage(
     pageIndex,
     job.totalPages
   );
+  const referenceImageUsage: QuickCreateImageUsageSummary[] = [];
+  const captureReferenceImageUsage = (usage: QuickCreateImageUsageSummary) => {
+    referenceImageUsage.push(usage);
+  };
 
   let finalBuffer =
     composition.pageType === "coloring-page"
@@ -1332,7 +1393,8 @@ async function generateQuickCreatePage(
           referenceImages,
           options.expectedReferenceImageCount,
           options.referenceMappingMode,
-          imageSize
+          imageSize,
+          captureReferenceImageUsage
         )
       : await generateTextHeavyPage(
           composition.imagePrompt,
@@ -1341,7 +1403,8 @@ async function generateQuickCreatePage(
           options.expectedReferenceImageCount,
           options.referenceEnhancement,
           options.referenceMappingMode,
-          imageSize
+          imageSize,
+          captureReferenceImageUsage
         );
 
   // Optional 4× upscale via Replicate Real-ESRGAN
@@ -1380,7 +1443,12 @@ async function generateQuickCreatePage(
     pageNumber,
     imageUrl,
     status: "success",
-    metadata: { pageType: composition.pageType },
+    metadata: {
+      pageType: composition.pageType,
+      ...(referenceImageUsage[0]
+        ? { referenceImageUsage: referenceImageUsage[0] }
+        : {}),
+    },
   };
 }
 

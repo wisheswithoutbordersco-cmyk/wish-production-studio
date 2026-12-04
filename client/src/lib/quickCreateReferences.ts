@@ -1,4 +1,4 @@
-export const REFERENCE_IMAGE_CONTROL_CAPACITY = 8;
+export const REFERENCE_IMAGE_CONTROL_CAPACITY = 10;
 
 export type ReferenceMoveDirection = "earlier" | "later";
 

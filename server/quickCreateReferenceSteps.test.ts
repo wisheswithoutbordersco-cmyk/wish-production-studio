@@ -7,15 +7,15 @@ import {
 } from "../client/src/lib/quickCreateReferences";
 
 describe("Quick Create reference ordering controls", () => {
-  it("supports keyboard/touch reorder operations through the eight-photo design capacity", () => {
-    const references = Array.from({ length: 8 }, (_, index) => ({
+  it("supports keyboard/touch reorder operations through the ten-photo capacity", () => {
+    const references = Array.from({ length: 10 }, (_, index) => ({
       id: `photo-${index + 1}`,
       stepDescription: `Work instruction ${index + 1}`,
     }));
 
-    expect(REFERENCE_IMAGE_CONTROL_CAPACITY).toBe(8);
+    expect(REFERENCE_IMAGE_CONTROL_CAPACITY).toBe(10);
 
-    const movedEarlier = moveReferenceImage(references, "photo-8", "earlier");
+    const movedEarlier = moveReferenceImage(references, "photo-10", "earlier");
     expect(movedEarlier.map(reference => reference.id)).toEqual([
       "photo-1",
       "photo-2",
@@ -23,14 +23,16 @@ describe("Quick Create reference ordering controls", () => {
       "photo-4",
       "photo-5",
       "photo-6",
-      "photo-8",
       "photo-7",
+      "photo-8",
+      "photo-10",
+      "photo-9",
     ]);
-    expect(movedEarlier[6]).toEqual({
-      id: "photo-8",
-      stepDescription: "Work instruction 8",
+    expect(movedEarlier[8]).toEqual({
+      id: "photo-10",
+      stepDescription: "Work instruction 10",
     });
-    expect(references[7].id).toBe("photo-8");
+    expect(references[9].id).toBe("photo-10");
   });
 
   it("moves a photo later without separating its description and leaves edge controls as no-ops", () => {

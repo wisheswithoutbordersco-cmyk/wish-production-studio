@@ -291,7 +291,7 @@ describe("Scriptorium Quick Create", () => {
 
   it("uses the GPT image pipeline for coloring output, with or without a reference", () => {
     expect(source).toMatch(
-      /const rawBuffer = await generateCompositionImage\(\s*coloringPrompt,\s*referenceImages,\s*expectedReferenceImageCount,\s*false,\s*referenceMappingMode,\s*imageSize\s*\);/
+      /const rawBuffer = await generateCompositionImage\(\s*coloringPrompt,\s*referenceImages,\s*expectedReferenceImageCount,\s*false,\s*referenceMappingMode,\s*imageSize,\s*undefined,\s*onUsage\s*\);/
     );
     expect(source).not.toContain("fal.ai coloring-page generation failed");
     expect(source).toContain("COLORING_LINE_THRESHOLD = 180");
@@ -644,6 +644,8 @@ describe("Quick Create page-canvas fitting", () => {
     expect(source).toMatch(
       /const enhancedBuffer\s*=\s*await\s*applyReferenceEnhancementFinishingPass\s*\(\s*rawBuffer\s*\)\s*;\s*return resizeQuickCreatePageImage\(/s
     );
-    expect(source).toMatch(/imageSize\s*\)/);
+    expect(source).toMatch(
+      /async function generateTextHeavyPage\([\s\S]*?const rawBuffer = await generateCompositionImage\(\s*imagePrompt,\s*referenceImages,\s*expectedReferenceImageCount,\s*preserveReferenceComposition,\s*referenceMappingMode,\s*imageSize,\s*undefined,\s*onUsage\s*\);/
+    );
   });
 });

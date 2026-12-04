@@ -89,8 +89,7 @@ const KDP_BLEED_ASPECT_RATIOS: Record<KdpTrimPreset, number> = {
 };
 type QuickCreateOutputStyle = "full-color" | "coloring" | "reference-coloring";
 type ReferenceMappingMode = "guidance" | "process-steps";
-
-const MAX_REFERENCE_IMAGES = 6;
+const MAX_REFERENCE_IMAGES = 10;
 const MAX_SOURCE_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_REFERENCE_IMAGE_BYTES = 3.5 * 1024 * 1024;
 const MAX_REFERENCE_DIMENSION = 2048;
