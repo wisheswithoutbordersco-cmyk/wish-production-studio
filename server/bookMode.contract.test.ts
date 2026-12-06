@@ -1,19 +1,28 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockInvokeLLM } = vi.hoisted(() => ({ mockInvokeLLM: vi.fn() }));
+const { mockInvokeLLM, mockInsertBookModeRunRecord } = vi.hoisted(() => ({
+  mockInvokeLLM: vi.fn(),
+  mockInsertBookModeRunRecord: vi.fn(),
+}));
 vi.mock("./_core/llm", () => ({ invokeLLM: mockInvokeLLM }));
+vi.mock("./bookModeStore", () => ({
+  BookModeStoreError: class BookModeStoreError extends Error {},
+  getBookModeRunRecord: vi.fn(),
+  getLatestBookModeRunRecord: vi.fn(),
+  insertBookModeRunRecord: mockInsertBookModeRunRecord,
+  updateBookModeRunRecord: vi.fn(),
+}));
 
 import {
   BOOK_MODE_DEFAULT_STYLE_LOCK,
+  BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
+  BOOK_MODE_FULL_COLOR_STYLE_LOCK,
   assertBookModePageCount,
   buildBookModePagePrompt,
   estimateBookModeCost,
   validateBookModePlan,
 } from "../shared/bookMode";
-import {
-  createBookModeRun,
-  generateBookModePlan,
-} from "./generators/bookMode";
+import { createBookModeRun, generateBookModePlan } from "./generators/bookMode";
 
 const plan = {
   productType: "coloring-book" as const,
@@ -31,6 +40,15 @@ const plan = {
     },
   ],
 };
+const fullColorPlan = {
+  ...plan,
+  productType: BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
+  styleLock: BOOK_MODE_FULL_COLOR_STYLE_LOCK,
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 const sizeCases = [
   ["8.5x11-portrait", "1088x1408", 1_569, 6_273],
@@ -125,6 +143,58 @@ describe("Book Mode planning contracts", () => {
     expect(mockInvokeLLM).toHaveBeenCalledTimes(1);
   });
 
+  it("builds a full-color plan with its separate server-owned style lock", async () => {
+    mockInvokeLLM.mockResolvedValueOnce({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              characterLock: "A friendly whale with a crescent-shaped tail.",
+              styleLock: "untrusted model style text",
+              pages: [
+                {
+                  title: "Moonlit Reef",
+                  scene: "The whale swims past coral under the moon.",
+                },
+                {
+                  title: "Bubble Trail",
+                  scene: "The whale follows bubbles beside a kelp forest.",
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    } as never);
+
+    const response = await generateBookModePlan({
+      productType: BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
+      pageCount: 2,
+      subject: "a friendly whale",
+      theme: "ocean adventures",
+      sizePreset: "16x20",
+    });
+
+    expect(response.plan).toMatchObject({
+      productType: BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
+      styleLock: BOOK_MODE_FULL_COLOR_STYLE_LOCK,
+      pageCount: 2,
+    });
+    expect(response.estimate).toMatchObject({
+      firstAttemptModel: "gpt-image-2.6-sunburst",
+      retryModel: "gpt-image-2",
+      maximumImageCallsIncludingOneRetryPerPage: 4,
+    });
+    const request = mockInvokeLLM.mock.calls[0][0];
+    expect(request.messages[0].content).toContain(
+      BOOK_MODE_FULL_COLOR_STYLE_LOCK
+    );
+    expect(request.messages[0].content).toContain("full-color book");
+    expect(request.response_format.json_schema.name).toBe(
+      "book_mode_full_color_plan"
+    );
+  });
+
   it("requires exactly one distinct plan line per page and normalizes text", () => {
     const normalized = validateBookModePlan({
       ...plan,
@@ -136,6 +206,35 @@ describe("Book Mode planning contracts", () => {
     expect(() =>
       validateBookModePlan({ ...plan, pages: plan.pages.slice(0, 1) })
     ).toThrow(/exactly 2 page lines/);
+  });
+
+  it("keeps the full-color style lock fixed and preserves the mode in saved runs", async () => {
+    const normalized = validateBookModePlan(fullColorPlan);
+    expect(normalized.productType).toBe(BOOK_MODE_FULL_COLOR_PRODUCT_TYPE);
+    expect(normalized.styleLock).toBe(BOOK_MODE_FULL_COLOR_STYLE_LOCK);
+    expect(() =>
+      validateBookModePlan({
+        ...fullColorPlan,
+        styleLock: BOOK_MODE_DEFAULT_STYLE_LOCK,
+      })
+    ).toThrow(/style lock is fixed and cannot be changed/);
+
+    const prompt = buildBookModePagePrompt(normalized, 1);
+    expect(prompt).toContain(BOOK_MODE_FULL_COLOR_STYLE_LOCK);
+    expect(prompt).toContain("fully colored printable storybook illustration");
+    expect(prompt).toContain(
+      "Sailboat Ride. The fox rides in a little sailboat across calm water."
+    );
+    expect(prompt).not.toContain("Tidepool Visit");
+
+    const run = await createBookModeRun({
+      plan: normalized,
+      sizePreset: "8.5x11-portrait",
+    });
+    expect(run.productType).toBe(BOOK_MODE_FULL_COLOR_PRODUCT_TYPE);
+    expect(run.plan.styleLock).toBe(BOOK_MODE_FULL_COLOR_STYLE_LOCK);
+    expect(run.filename).toMatch(/^full-color-book-/);
+    expect(mockInsertBookModeRunRecord).toHaveBeenCalledWith(run.id, run);
   });
 
   it("rejects attempts to change the required style lock before database access", async () => {

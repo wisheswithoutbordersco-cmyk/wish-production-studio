@@ -1,7 +1,28 @@
 export const BOOK_MODE_MAX_PAGES = 50;
 export const BOOK_MODE_PRODUCT_TYPE = "coloring-book" as const;
+export const BOOK_MODE_FULL_COLOR_PRODUCT_TYPE = "full-color-book" as const;
+export const BOOK_MODE_PRODUCT_TYPES = [
+  BOOK_MODE_PRODUCT_TYPE,
+  BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
+] as const;
+export type BookModeProductType = (typeof BOOK_MODE_PRODUCT_TYPES)[number];
 export const BOOK_MODE_DEFAULT_STYLE_LOCK =
   "black-and-white coloring page, bold clean lines, NO shading, NO text";
+export const BOOK_MODE_FULL_COLOR_STYLE_LOCK =
+  "full-color storybook illustration, cohesive vibrant palette, polished lighting and detail, NO text";
+export function isBookModeProductType(
+  value: unknown
+): value is BookModeProductType {
+  return (
+    typeof value === "string" &&
+    BOOK_MODE_PRODUCT_TYPES.includes(value as BookModeProductType)
+  );
+}
+export function getBookModeStyleLock(productType: BookModeProductType): string {
+  return productType === BOOK_MODE_FULL_COLOR_PRODUCT_TYPE
+    ? BOOK_MODE_FULL_COLOR_STYLE_LOCK
+    : BOOK_MODE_DEFAULT_STYLE_LOCK;
+}
 export const BOOK_MODE_MAX_PAGE_ATTEMPTS = 2;
 export const BOOK_MODE_IMAGE_TIMEOUT_MS = 180_000;
 export const BOOK_MODE_IMAGE_OUTPUT_PRICE_USD_PER_MILLION_TOKENS = 30;
@@ -73,7 +94,7 @@ export interface BookModePageLine {
 }
 
 export interface BookModePlan {
-  productType: typeof BOOK_MODE_PRODUCT_TYPE;
+  productType: BookModeProductType;
   pageCount: number;
   characterLock: string;
   styleLock: string;
@@ -91,7 +112,7 @@ export interface BookModePageState extends BookModePageLine {
 export interface BookModeRunState {
   version: 1;
   id: string;
-  productType: typeof BOOK_MODE_PRODUCT_TYPE;
+  productType: BookModeProductType;
   pageCount: number;
   sizePreset: BookModeSizePreset;
   plan: BookModePlan;
@@ -149,8 +170,7 @@ export function estimateBookModeCost(
     estimatedRetryReserveUsd:
       (retryOutputTokens * pricePerMillionTokens) / 1_000_000,
     maximumImageOutputCostUsd:
-      ((firstAttemptOutputTokens + retryOutputTokens) *
-        pricePerMillionTokens) /
+      ((firstAttemptOutputTokens + retryOutputTokens) * pricePerMillionTokens) /
       1_000_000,
   };
 }
@@ -186,8 +206,8 @@ export function validateBookModePlan(value: unknown): BookModePlan {
   }
 
   const plan = value as Partial<BookModePlan>;
-  if (plan.productType !== BOOK_MODE_PRODUCT_TYPE) {
-    throw new Error("Book Mode v1 supports coloring books only.");
+  if (!isBookModeProductType(plan.productType)) {
+    throw new Error("Choose a supported Book Mode product type.");
   }
   assertBookModePageCount(plan.pageCount);
 
@@ -196,8 +216,13 @@ export function validateBookModePlan(value: unknown): BookModePlan {
     "Character lock",
     1_000
   );
-  const submittedStyleLock = normalizePlanText(plan.styleLock, "Style lock", 500);
-  if (submittedStyleLock !== BOOK_MODE_DEFAULT_STYLE_LOCK) {
+  const submittedStyleLock = normalizePlanText(
+    plan.styleLock,
+    "Style lock",
+    500
+  );
+  const styleLock = getBookModeStyleLock(plan.productType);
+  if (submittedStyleLock !== styleLock) {
     throw new Error("The Book Mode style lock is fixed and cannot be changed.");
   }
   if (!Array.isArray(plan.pages) || plan.pages.length !== plan.pageCount) {
@@ -217,10 +242,10 @@ export function validateBookModePlan(value: unknown): BookModePlan {
   });
 
   return {
-    productType: BOOK_MODE_PRODUCT_TYPE,
+    productType: plan.productType,
     pageCount: plan.pageCount,
     characterLock,
-    styleLock: BOOK_MODE_DEFAULT_STYLE_LOCK,
+    styleLock,
     pages,
   };
 }
@@ -251,5 +276,8 @@ export function buildBookModePagePrompt(
     throw new Error("Page index is outside the approved plan.");
   }
   const page = plan.pages[pageIndex];
-  return `CHARACTER LOCK — repeat this description exactly for this page: ${plan.characterLock}\n\nSTYLE LOCK — apply this standing style exactly: ${BOOK_MODE_DEFAULT_STYLE_LOCK}\n\nPAGE ${pageIndex + 1} SCENE (this page only): ${page.title}. ${page.scene}\n\nThe page title and scene description are planning notes, not visible text. Render one complete printable coloring-page illustration only. Keep the locked character consistent in identity and distinctive features, while changing the action and setting to match this page. Use the scene described above and do not reuse another page's scene.`;
+  if (plan.productType === BOOK_MODE_FULL_COLOR_PRODUCT_TYPE) {
+    return `CHARACTER LOCK — repeat this description exactly for this page: ${plan.characterLock}\n\nSTYLE LOCK — apply this standing style exactly: ${plan.styleLock}\n\nPAGE ${pageIndex + 1} SCENE (this page only): ${page.title}. ${page.scene}\n\nThe page title and scene description are planning notes, not visible text. Render one complete, fully colored printable storybook illustration only. Use clear, rich colors and maintain the same palette, character identity, and visual treatment across the book. Do not make monochrome, grayscale, or coloring-page line art. Keep the locked character consistent in identity and distinctive features while changing the action and setting to match this page. Use the scene described above and do not reuse another page's scene.`;
+  }
+  return `CHARACTER LOCK — repeat this description exactly for this page: ${plan.characterLock}\n\nSTYLE LOCK — apply this standing style exactly: ${plan.styleLock}\n\nPAGE ${pageIndex + 1} SCENE (this page only): ${page.title}. ${page.scene}\n\nThe page title and scene description are planning notes, not visible text. Render one complete printable coloring-page illustration only. Keep the locked character consistent in identity and distinctive features, while changing the action and setting to match this page. Use the scene described above and do not reuse another page's scene.`;
 }

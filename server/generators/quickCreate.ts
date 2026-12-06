@@ -1301,13 +1301,18 @@ export async function generateBookModeColoringPage(
   attemptNumber: number,
   timeoutMs: number
 ): Promise<Buffer> {
-  if (!Number.isInteger(attemptNumber) || attemptNumber < 1 || attemptNumber > 2) {
+  if (
+    !Number.isInteger(attemptNumber) ||
+    attemptNumber < 1 ||
+    attemptNumber > 2
+  ) {
     throw new Error("Book Mode image attempt must be 1 or 2.");
   }
   const dims = getSizeDimensions(sizePreset);
   const imageSize = getImageGenerationSize(dims);
   const coloringPrompt = `${imagePrompt}. Style requirements: pure black-and-white line art coloring page, thick clean outlines only, no shading, no gray tones, no color fills, no background textures, high-contrast black lines on a pure white background, exceptionally crisp vector-like edges, sharply defined subjects, premium professional coloring-book quality suitable for high-resolution printing. Negative requirements: ${COLORING_NEGATIVE_PROMPT}.`;
-  const model = IMAGE_MODELS[Math.min(attemptNumber - 1, IMAGE_MODELS.length - 1)];
+  const model =
+    IMAGE_MODELS[Math.min(attemptNumber - 1, IMAGE_MODELS.length - 1)];
   const rawBuffer = await generateCompositionImage(
     coloringPrompt,
     [],
@@ -1325,6 +1330,41 @@ export async function generateBookModeColoringPage(
     .png()
     .toBuffer();
   return resizeQuickCreatePageImage(cleaned, dims.width, dims.height);
+}
+
+/**
+ * Full-color Book Mode uses the same model order and image request settings as
+ * the coloring path, but preserves the generated colors instead of applying
+ * monochrome threshold cleanup. The caller owns the sole retry.
+ */
+export async function generateBookModeFullColorPage(
+  imagePrompt: string,
+  sizePreset: SizePreset,
+  attemptNumber: number,
+  timeoutMs: number
+): Promise<Buffer> {
+  if (
+    !Number.isInteger(attemptNumber) ||
+    attemptNumber < 1 ||
+    attemptNumber > 2
+  ) {
+    throw new Error("Book Mode image attempt must be 1 or 2.");
+  }
+  const dims = getSizeDimensions(sizePreset);
+  const imageSize = getImageGenerationSize(dims);
+  const fullColorPrompt = `${imagePrompt}. Style requirements: fully colored storybook illustration, coherent rich palette, vivid but balanced colors, crisp clean edges, print-ready detail, no monochrome or grayscale treatment, no coloring-page line art, and no visible text.`;
+  const model =
+    IMAGE_MODELS[Math.min(attemptNumber - 1, IMAGE_MODELS.length - 1)];
+  const rawBuffer = await generateCompositionImage(
+    fullColorPrompt,
+    [],
+    0,
+    false,
+    "guidance",
+    imageSize,
+    { models: [model], maxAttemptsPerModel: 1, timeoutMs }
+  );
+  return resizeQuickCreatePageImage(rawBuffer, dims.width, dims.height);
 }
 
 async function generateTextHeavyPage(

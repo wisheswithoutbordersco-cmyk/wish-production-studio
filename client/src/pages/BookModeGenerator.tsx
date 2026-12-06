@@ -12,12 +12,14 @@ import {
   Square,
 } from "lucide-react";
 import {
-  BOOK_MODE_DEFAULT_STYLE_LOCK,
+  BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
   BOOK_MODE_MAX_PAGE_ATTEMPTS,
   BOOK_MODE_MAX_PAGES,
   BOOK_MODE_PRODUCT_TYPE,
+  BOOK_MODE_PRODUCT_TYPES,
   estimateBookModeCost,
   type BookModePlan,
+  type BookModeProductType,
   type BookModeRunState,
 } from "@shared/bookMode";
 import { Button } from "@/components/ui/button";
@@ -55,7 +57,7 @@ const SIZE_OPTIONS = [
 
 type SizePreset = (typeof SIZE_OPTIONS)[number]["id"];
 interface DraftState {
-  productType: typeof BOOK_MODE_PRODUCT_TYPE;
+  productType: BookModeProductType;
   pageCount: number;
   subject: string;
   theme: string;
@@ -111,7 +113,9 @@ function isValidDraft(value: unknown): value is DraftState {
   if (!value || typeof value !== "object") return false;
   const draft = value as Partial<DraftState>;
   return (
-    draft.productType === BOOK_MODE_PRODUCT_TYPE &&
+    BOOK_MODE_PRODUCT_TYPES.includes(
+      draft.productType as BookModeProductType
+    ) &&
     typeof draft.pageCount === "number" &&
     Number.isInteger(draft.pageCount) &&
     draft.pageCount >= 1 &&
@@ -120,7 +124,11 @@ function isValidDraft(value: unknown): value is DraftState {
     typeof draft.theme === "string" &&
     SIZE_OPTIONS.some(option => option.id === draft.sizePreset) &&
     (draft.plan === null ||
-      Boolean(draft.plan && Array.isArray(draft.plan.pages)))
+      Boolean(
+        draft.plan &&
+          Array.isArray(draft.plan.pages) &&
+          draft.plan.productType === draft.productType
+      ))
   );
 }
 
@@ -153,6 +161,9 @@ function needsPageAttempt(page: BookModeRunState["pages"][number]): boolean {
 }
 
 export default function BookModeGenerator() {
+  const [productType, setProductType] = useState<BookModeProductType>(
+    BOOK_MODE_PRODUCT_TYPE
+  );
   const [pageCount, setPageCount] = useState(10);
   const [subject, setSubject] = useState("");
   const [theme, setTheme] = useState("");
@@ -193,7 +204,7 @@ export default function BookModeGenerator() {
   const saveDraft = useCallback(
     (nextPlan: BookModePlan | null = plan) => {
       const draft: DraftState = {
-        productType: BOOK_MODE_PRODUCT_TYPE,
+        productType,
         pageCount,
         subject,
         theme,
@@ -206,7 +217,7 @@ export default function BookModeGenerator() {
         );
       }
     },
-    [pageCount, plan, sizePreset, subject, theme]
+    [pageCount, plan, productType, sizePreset, subject, theme]
   );
 
   useEffect(() => {
@@ -217,6 +228,7 @@ export default function BookModeGenerator() {
       if (draftText) {
         const parsed: unknown = JSON.parse(draftText);
         if (isValidDraft(parsed)) {
+          setProductType(parsed.productType);
           setPageCount(parsed.pageCount);
           setSubject(parsed.subject);
           setTheme(parsed.theme);
@@ -258,7 +270,10 @@ export default function BookModeGenerator() {
           if (latestResponse.run && latestResponse.run.id !== dismissedId)
             restored = latestResponse.run;
         }
-        if (!cancelled && restored) setRunState(restored);
+        if (!cancelled && restored) {
+          setProductType(restored.productType);
+          setRunState(restored);
+        }
       } catch {
         // No saved run is a normal first-use state.
       }
@@ -300,7 +315,7 @@ export default function BookModeGenerator() {
       const response = await apiRequest<ApiEnvelope<BookModePlan>>(
         "/api/book-mode/plan",
         jsonPost({
-          productType: BOOK_MODE_PRODUCT_TYPE,
+          productType,
           pageCount,
           subject,
           theme,
@@ -623,20 +638,40 @@ export default function BookModeGenerator() {
             <Sparkles className="h-5 w-5 text-primary" /> Book Mode
           </CardTitle>
           <CardDescription>
-            Plan a coloring book first, review every line, then generate one
-            page at a time. Nothing is sent to the image generator before GO.
+            Choose a coloring book or a full-color book. Review its style lock
+            and every page first; nothing is sent to the image generator before
+            GO.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8rem]">
             <div className="space-y-2">
               <Label htmlFor="book-mode-product">Product type</Label>
-              <Input
-                id="book-mode-product"
-                value="Coloring book"
-                readOnly
-                aria-readonly="true"
-              />
+              <Select
+                value={run?.productType ?? productType}
+                onValueChange={value =>
+                  setProductType(value as BookModeProductType)
+                }
+                disabled={
+                  Boolean(plan) ||
+                  Boolean(run) ||
+                  isPlanning ||
+                  isStartingRun ||
+                  isRunning
+                }
+              >
+                <SelectTrigger id="book-mode-product">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={BOOK_MODE_PRODUCT_TYPE}>
+                    Coloring book · black and white
+                  </SelectItem>
+                  <SelectItem value={BOOK_MODE_FULL_COLOR_PRODUCT_TYPE}>
+                    Full-color book
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-2">
               <Label htmlFor="book-mode-page-count">
@@ -732,26 +767,33 @@ export default function BookModeGenerator() {
                 Before GO: estimated image-output charges
               </p>
               <p className="mt-1 text-muted-foreground">
-                {estimate.plannedPages} pages · API size {estimate.apiRequestSize} · high quality.
+                {estimate.plannedPages} pages · API size{" "}
+                {estimate.apiRequestSize} · high quality.
               </p>
               <p className="mt-1 text-muted-foreground">
                 Base — {estimate.firstAttemptModel}: {estimate.plannedPages} ×{" "}
-                {estimate.firstAttemptOutputTokensPerPage.toLocaleString("en-US")} output tokens per page ≈{" "}
+                {estimate.firstAttemptOutputTokensPerPage.toLocaleString(
+                  "en-US"
+                )}{" "}
+                output tokens per page ≈{" "}
                 {formatUsd(estimate.estimatedImageOutputCostUsd)}.
               </p>
               <p className="mt-1 text-muted-foreground">
-                Retry reserve — {estimate.retryModel}: up to {estimate.plannedPages} ×{" "}
-                {estimate.retryOutputTokensPerPage.toLocaleString("en-US")} output tokens per page ≈{" "}
+                Retry reserve — {estimate.retryModel}: up to{" "}
+                {estimate.plannedPages} ×{" "}
+                {estimate.retryOutputTokensPerPage.toLocaleString("en-US")}{" "}
+                output tokens per page ≈{" "}
                 {formatUsd(estimate.estimatedRetryReserveUsd)}.
               </p>
               <p className="mt-1 font-medium">
-                Maximum estimate: {formatUsd(estimate.maximumImageOutputCostUsd)} for{" "}
-                {" "}
-                {estimate.maximumImageCallsIncludingOneRetryPerPage} image attempts.
+                Maximum estimate:{" "}
+                {formatUsd(estimate.maximumImageOutputCostUsd)} for{" "}
+                {estimate.maximumImageCallsIncludingOneRetryPerPage} image
+                attempts.
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Approximate image-output token charges at OpenAI’s published rate
-                of $30 per million tokens. This excludes image prompt-input
+                Approximate image-output token charges at OpenAI’s published
+                rate of $30 per million tokens. This excludes image prompt-input
                 tokens and the text-plan call; actual charges can vary. See the{" "}
                 <a
                   className="underline"
@@ -866,7 +908,7 @@ export default function BookModeGenerator() {
                 </Label>
                 <Textarea
                   id="book-mode-style-lock"
-                  value={BOOK_MODE_DEFAULT_STYLE_LOCK}
+                  value={plan.styleLock}
                   rows={2}
                   readOnly
                   aria-readonly="true"
@@ -934,7 +976,9 @@ export default function BookModeGenerator() {
                 <div>
                   <p className="font-medium">
                     {run.status === "complete"
-                      ? "Book complete"
+                      ? run.productType === BOOK_MODE_FULL_COLOR_PRODUCT_TYPE
+                        ? "Full-color book complete"
+                        : "Coloring book complete"
                       : `Page ${currentPage ?? Math.min(run.pages.filter(page => page.status === "complete").length + 1, run.pageCount)} of ${run.pageCount}`}
                   </p>
                   <p className="text-xs text-muted-foreground">

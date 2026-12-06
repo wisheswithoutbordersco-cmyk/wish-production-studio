@@ -1,17 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { nanoid } from "nanoid";
 import {
-  BOOK_MODE_DEFAULT_STYLE_LOCK,
+  BOOK_MODE_FULL_COLOR_PRODUCT_TYPE,
   BOOK_MODE_IMAGE_TIMEOUT_MS,
   BOOK_MODE_MAX_PAGE_ATTEMPTS,
-  BOOK_MODE_PRODUCT_TYPE,
   BOOK_MODE_SIZE_PRESETS,
   assertBookModePageCount,
   buildBookModePagePrompt,
   estimateBookModeCost,
+  getBookModeStyleLock,
+  isBookModeProductType,
   validateBookModePlan,
   validateBookModeSizePreset,
   type BookModePlan,
+  type BookModeProductType,
   type BookModeRunState,
   type BookModeSizePreset,
 } from "@shared/bookMode";
@@ -29,6 +31,7 @@ import {
 } from "../bookModeStore";
 import {
   generateBookModeColoringPage,
+  generateBookModeFullColorPage,
   getQuickCreatePageSizePoints,
   type SizePreset,
 } from "./quickCreate";
@@ -37,7 +40,7 @@ const RUN_LEASE_TTL_MS = 5 * 60 * 1000;
 const SIZE_PRESET_SET = new Set<string>(BOOK_MODE_SIZE_PRESETS);
 
 type PlanRequest = {
-  productType: typeof BOOK_MODE_PRODUCT_TYPE;
+  productType: BookModeProductType;
   pageCount: number;
   subject: string;
   theme: string;
@@ -75,8 +78,8 @@ export function validateBookModePlanRequest(value: unknown): PlanRequest {
     throw new BookModeError("Book details are missing.");
   }
   const input = value as Record<string, unknown>;
-  if (input.productType !== BOOK_MODE_PRODUCT_TYPE) {
-    throw new BookModeError("Book Mode v1 supports coloring books only.");
+  if (!isBookModeProductType(input.productType)) {
+    throw new BookModeError("Choose a supported Book Mode product type.");
   }
   let sizePreset: BookModeSizePreset;
   try {
@@ -96,7 +99,7 @@ export function validateBookModePlanRequest(value: unknown): PlanRequest {
     );
   }
   return {
-    productType: BOOK_MODE_PRODUCT_TYPE,
+    productType: input.productType,
     pageCount: input.pageCount,
     subject: requireText(input.subject, "Main character or subject", 300),
     theme: requireText(input.theme, "Theme", 200),
@@ -136,6 +139,8 @@ export async function generateBookModePlan(inputValue: unknown): Promise<{
   estimate: ReturnType<typeof estimateBookModeCost>;
 }> {
   const input = validateBookModePlanRequest(inputValue);
+  const isFullColor = input.productType === BOOK_MODE_FULL_COLOR_PRODUCT_TYPE;
+  const styleLock = getBookModeStyleLock(input.productType);
   const schema = {
     type: "object",
     properties: {
@@ -165,17 +170,21 @@ export async function generateBookModePlan(inputValue: unknown): Promise<{
       messages: [
         {
           role: "system",
-          content: `You are a coloring-book art director. Return a concise JSON plan for a ${input.pageCount}-page coloring book. Create one exact CHARACTER LOCK describing the named subject's stable identity and distinctive features; repeat that same lock unchanged as the basis for every page. The STYLE LOCK must be exactly: "${BOOK_MODE_DEFAULT_STYLE_LOCK}". Return exactly ${input.pageCount} page objects. Each needs a short title and a distinct, drawable scene description of one or two sentences. Every page should show the same locked subject doing something different in a scene relevant to the theme. Do not repeat scenes, add a cover, or include page text in the artwork. Keep scenes printable and suitable for a general-audience coloring book.`,
+          content: isFullColor
+            ? `You are a full-color storybook art director. Return a concise JSON plan for a ${input.pageCount}-page full-color book. Create one exact CHARACTER LOCK describing the named subject's stable identity and distinctive features; repeat that same lock unchanged as the basis for every page. The STYLE LOCK must be exactly: "${styleLock}". Return exactly ${input.pageCount} page objects. Each needs a short title and a distinct, drawable scene description of one or two sentences. Every page should show the same locked subject doing something different in a scene relevant to the theme. Plan fully colored, printable storybook illustrations with a coherent palette across pages. Do not repeat scenes, add a cover, or include page text in the artwork. Keep scenes suitable for a general audience.`
+            : `You are a coloring-book art director. Return a concise JSON plan for a ${input.pageCount}-page coloring book. Create one exact CHARACTER LOCK describing the named subject's stable identity and distinctive features; repeat that same lock unchanged as the basis for every page. The STYLE LOCK must be exactly: "${styleLock}". Return exactly ${input.pageCount} page objects. Each needs a short title and a distinct, drawable scene description of one or two sentences. Every page should show the same locked subject doing something different in a scene relevant to the theme. Do not repeat scenes, add a cover, or include page text in the artwork. Keep scenes printable and suitable for a general-audience coloring book.`,
         },
         {
           role: "user",
-          content: `PRODUCT TYPE: coloring book\nPAGE COUNT: ${input.pageCount}\nMAIN CHARACTER OR SUBJECT: ${input.subject}\nTHEME: ${input.theme}\n\nCreate the character lock and a different title/scene for every page.`,
+          content: `PRODUCT TYPE: ${isFullColor ? "full-color book" : "coloring book"}\nPAGE COUNT: ${input.pageCount}\nMAIN CHARACTER OR SUBJECT: ${input.subject}\nTHEME: ${input.theme}\n\nCreate the character lock and a different title/scene for every page.`,
         },
       ],
       response_format: {
         type: "json_schema",
         json_schema: {
-          name: "book_mode_coloring_plan",
+          name: isFullColor
+            ? "book_mode_full_color_plan"
+            : "book_mode_coloring_plan",
           strict: true,
           schema,
         },
@@ -205,11 +214,11 @@ export async function generateBookModePlan(inputValue: unknown): Promise<{
   }
   const generated = parsed as Record<string, unknown>;
   const plan = validateBookModePlan({
-    productType: BOOK_MODE_PRODUCT_TYPE,
+    productType: input.productType,
     pageCount: input.pageCount,
     characterLock: generated.characterLock,
-    // The required coloring style lock is server-owned and never model-edited.
-    styleLock: BOOK_MODE_DEFAULT_STYLE_LOCK,
+    // The selected product's required style lock is server-owned.
+    styleLock,
     pages: generated.pages,
   });
   assertDistinctPageScenes(plan);
@@ -260,7 +269,7 @@ export async function createBookModeRun(input: {
   const state: BookModeRunState = {
     version: 1,
     id,
-    productType: BOOK_MODE_PRODUCT_TYPE,
+    productType: plan.productType,
     pageCount: plan.pageCount,
     sizePreset,
     plan,
@@ -272,7 +281,7 @@ export async function createBookModeRun(input: {
       status: "pending",
     })),
     pdfUrl: null,
-    filename: `coloring-book-${id}.pdf`,
+    filename: `${plan.productType === BOOK_MODE_FULL_COLOR_PRODUCT_TYPE ? "full-color-book" : "coloring-book"}-${id}.pdf`,
     errorMessage: null,
     createdAt: now,
     updatedAt: now,
@@ -513,7 +522,11 @@ export async function generateBookModePageAttempt(
 
     try {
       const prompt = buildBookModePagePrompt(state.plan, pageNumber - 1);
-      const imageBuffer = await generateBookModeColoringPage(
+      const generatePage =
+        state.productType === BOOK_MODE_FULL_COLOR_PRODUCT_TYPE
+          ? generateBookModeFullColorPage
+          : generateBookModeColoringPage;
+      const imageBuffer = await generatePage(
         prompt,
         state.sizePreset as SizePreset,
         attemptNumber,
