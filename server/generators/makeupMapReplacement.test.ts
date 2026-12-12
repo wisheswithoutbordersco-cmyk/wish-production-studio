@@ -132,7 +132,13 @@ afterEach(() => {
 });
 
 describe("completed Makeup Map step replacement", () => {
-  it("uses the saved plan, Character Lock and immediately previous page, then promotes a private version only after storage succeeds", async () => {
+  it("overrides an old saved Base prompt for generation without mutating the plan, then promotes a private version only after storage succeeds", async () => {
+    const existingState = mocks.record.state as MakeupMapRunState;
+    existingState.plan.steps[1] = {
+      ...existingState.plan.steps[1]!,
+      instruction: "Press on an even white base; keep eyes and lips clean.",
+      layerPrompt: "Current change only: apply an even, opaque white face-paint base to facial skin. Leave eyelids, the eye area, and lips completely bare and unpainted. White is the only pigment permitted; no color makeup anywhere.",
+    };
     const original = structuredClone(mocks.record.state) as MakeupMapRunState;
     const approvedPlan = JSON.stringify(original.plan);
     let pointerDuringStage: unknown;
@@ -165,8 +171,12 @@ describe("completed Makeup Map step replacement", () => {
     const form = request?.body as FormData;
     const prompt = String(form.get("prompt"));
     expect(prompt).toContain("CURRENT STEP ONLY — Base");
-    expect(prompt).toContain("even, opaque white face-paint base");
-    expect(prompt).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
+    expect(prompt).toContain("even, opaque matte-white face-paint base over the entire face");
+    expect(prompt).toContain("including both eyelids and the full lip surface");
+    expect(prompt).toContain("Lips must be matte white like the rest of the face");
+    expect(prompt).toContain("Cover all facial skin so no skin tone shows");
+    expect(prompt).toContain("only natural irises and brows retain color");
+    expect(prompt).toContain("Add no other color, contour, shading, liner, or makeup");
     expect(prompt).toContain("HARD EXCLUSIONS — not applied yet");
     expect(prompt).not.toContain(original.plan.lookDescription);
     expect(form.getAll("image[]")).toHaveLength(2);

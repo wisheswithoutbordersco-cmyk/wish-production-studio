@@ -65,9 +65,12 @@ describe("Makeup Map plan and Character Lock contracts", () => {
     expect(buildMakeupMapFaceLockPrompt(plan)).not.toMatch(/chain choker/i);
     expect(plan.steps.every(step => !/chain choker/i.test(step.layerPrompt))).toBe(true);
     for (const prompt of prompts) expect(prompt).toContain(stylingConstant);
-    expect(plan.steps[1].layerPrompt).toContain("even, opaque white face-paint base");
-    expect(plan.steps[1].layerPrompt).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
-    expect(plan.steps[1].layerPrompt).toContain("White is the only pigment permitted; no color makeup anywhere");
+    expect(plan.steps[1].layerPrompt).toContain("even, opaque matte-white face-paint base over the entire face");
+    expect(plan.steps[1].layerPrompt).toContain("including both eyelids and the full lip surface");
+    expect(plan.steps[1].layerPrompt).toContain("Lips must be matte white like the rest of the face");
+    expect(plan.steps[1].layerPrompt).toContain("Cover all facial skin so no skin tone shows");
+    expect(plan.steps[1].layerPrompt).toContain("only natural irises and brows retain color");
+    expect(plan.steps[1].layerPrompt).toContain("Add no other color, contour, shading, liner, or makeup");
     expect(plan.steps[1].layerPrompt).not.toMatch(/chain choker/i);
   });
 
@@ -82,9 +85,12 @@ describe("Makeup Map plan and Character Lock contracts", () => {
       expect(prompt).toMatch(/do not infer or add any makeup from the overall look name or description/i);
     }
     expect(prompts[0]).toContain("HARD EXCLUSIONS — not applied yet: base makeup; contour and shading; eye makeup; brow color; decorative face-paint details; lip color; setting products");
-    expect(prompts[1]).toContain("even, opaque white face-paint base");
-    expect(prompts[1]).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
-    expect(prompts[1]).toContain("White is the only pigment permitted; no color makeup anywhere");
+    expect(prompts[1]).toContain("even, opaque matte-white face-paint base over the entire face");
+    expect(prompts[1]).toContain("including both eyelids and the full lip surface");
+    expect(prompts[1]).toContain("Lips must be matte white like the rest of the face");
+    expect(prompts[1]).toContain("Cover all facial skin so no skin tone shows");
+    expect(prompts[1]).toContain("only natural irises and brows retain color");
+    expect(prompts[1]).toContain("Add no other color, contour, shading, liner, or makeup");
     expect(prompts[1]).toContain("HARD EXCLUSIONS — not applied yet: contour and shading; eye makeup; brow color; decorative face-paint details; lip color; setting products");
     expect(prompts[1]).not.toMatch(/harlequin|dripping black|deep black lips/i);
     expect(prompts[2]).toContain("HARD EXCLUSIONS — not applied yet: eye makeup; brow color; decorative face-paint details; lip color; setting products");

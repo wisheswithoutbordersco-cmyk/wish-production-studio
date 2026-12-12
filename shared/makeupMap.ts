@@ -193,6 +193,9 @@ const STEP_DEPENDENCIES: ReadonlyArray<readonly [MakeupMapStageId, MakeupMapStag
   ["lips", "setting"],
 ];
 
+const CLOWN_NO_1_BASE_LAYER_PROMPT =
+  "Current change only: apply an even, opaque matte-white face-paint base over the entire face, including both eyelids and the full lip surface. Lips must be matte white like the rest of the face. Cover all facial skin so no skin tone shows; only natural irises and brows retain color. Add no other color, contour, shading, liner, or makeup.";
+
 export function buildDefaultMakeupMapPlan(
   lookName: string,
   lookDescription = "",
@@ -225,8 +228,8 @@ export function buildClownNo1MakeupMapPlan(
       layerPrompt: "Current change only: show clean, moisturized bare skin with a subtle hydrated finish. Apply no makeup.",
     },
     base: {
-      instruction: "Press on an even white base; keep eyes and lips clean.",
-      layerPrompt: "Current change only: apply an even, opaque white face-paint base to facial skin. Leave eyelids, the eye area, and lips completely bare and unpainted. White is the only pigment permitted; no color makeup anywhere.",
+      instruction: "Apply matte-white base over the entire face, including eyelids and lips.",
+      layerPrompt: CLOWN_NO_1_BASE_LAYER_PROMPT,
     },
     contour: {
       instruction: "Shade cheek hollows and temples with cool charcoal.",
@@ -398,6 +401,9 @@ export function buildMakeupMapStepPrompt(
     throw new Error("Step index is outside the approved Makeup Map plan.");
   }
   const step = plan.steps[stepIndex];
+  const layerPrompt = step.id === "base" && plan.lookName.toLowerCase() === "clown no. 1"
+    ? CLOWN_NO_1_BASE_LAYER_PROMPT
+    : step.layerPrompt;
   const exclusionLabel: Record<MakeupMapStageId, string> = {
     "skin-prep": "skincare prep",
     base: "base makeup",
@@ -421,5 +427,5 @@ export function buildMakeupMapStepPrompt(
   const stylingConstant = /chain\s+choker/i.test(plan.lookDescription)
     ? "LOOK-SPECIFIC STYLING CONSTANT — NOT MAKEUP: Show one simple black chain choker below the jaw on every look-specific step page. Keep it identical across steps; it is not part of the current makeup change and must never appear in the reusable Character Lock."
     : "Do not add accessories; this look has no specified non-makeup styling constant.";
-  return `Make one carefully controlled edit to the supplied original adult face chart for "${plan.lookName}". MODEL LOCK: ${plan.faceLock} STYLE LOCK: ${plan.styleLock}. ${referenceInstruction} Preserve the anchor face, expression, crop, head position, hair placement, lighting, and background. CURRENT STEP ONLY — ${step.title}: ${step.layerPrompt} ${hardExclusions} ${styleInstruction} ${stylingConstant} Keep the face and camera angle unchanged. Add no text, numbers, brands, logos, or watermark.`;
+  return `Make one carefully controlled edit to the supplied original adult face chart for "${plan.lookName}". MODEL LOCK: ${plan.faceLock} STYLE LOCK: ${plan.styleLock}. ${referenceInstruction} Preserve the anchor face, expression, crop, head position, hair placement, lighting, and background. CURRENT STEP ONLY — ${step.title}: ${layerPrompt} ${hardExclusions} ${styleInstruction} ${stylingConstant} Keep the face and camera angle unchanged. Add no text, numbers, brands, logos, or watermark.`;
 }
