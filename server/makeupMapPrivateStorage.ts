@@ -20,7 +20,14 @@ function getConfig() {
 function authHeaders(key: string) {
   return { apikey: key, Authorization: `Bearer ${key}` };
 }
-async function ensurePrivateBucket(): Promise<void> {
+// Storage's legacy envelope can report semantic 404 as HTTP 400.
+export function isMissingBucketLookupError(status: number, body: unknown): boolean {
+  if (status === 404) return true;
+  if (status !== 400 || !body || typeof body !== "object") return false;
+  const details = body as { code?: unknown; statusCode?: unknown };
+  return details.code === "NoSuchBucket" || Number(details.statusCode) === 404;
+}
+export async function ensurePrivateBucket(): Promise<void> {
   const { baseUrl, key } = getConfig();
   const headers = authHeaders(key);
   const lookup = await fetch(`${baseUrl}/storage/v1/bucket/${BUCKET}`, { headers });
@@ -29,7 +36,10 @@ async function ensurePrivateBucket(): Promise<void> {
     if (bucket.public) throw new Error("The Makeup Map reference bucket must remain private.");
     return;
   }
-  if (lookup.status !== 404) throw new Error(`Makeup Map private storage lookup failed (HTTP ${lookup.status}).`);
+  const lookupBody = await lookup.clone().json().catch(() => undefined);
+  if (!isMissingBucketLookupError(lookup.status, lookupBody)) {
+    throw new Error(`Makeup Map private storage lookup failed (HTTP ${lookup.status}).`);
+  }
   const create = await fetch(`${baseUrl}/storage/v1/bucket`, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
