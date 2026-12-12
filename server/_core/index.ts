@@ -12,6 +12,7 @@ import type { TrpcContext } from "./context";
 import { ENV } from "./env";
 import { serveStatic, setupVite } from "./vite";
 import { generationRouter } from "../generationRoutes";
+import { makeupMapRouter } from "../makeupMapRoutes";
 import { ownerGate } from "./ownerGate";
 
 function isOAuthConfigured(): boolean {
@@ -47,6 +48,7 @@ async function startServer() {
 
   // Generation routes are private behind the owner gate above.
   app.use(generationRouter);
+  app.use(makeupMapRouter);
 
   app.use(
     "/api/trpc",

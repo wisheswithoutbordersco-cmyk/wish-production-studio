@@ -36,6 +36,7 @@ const WorksheetGenerator = lazy(() => import("./WorksheetGenerator"));
 const BatchVariantGenerator = lazy(() => import("./BatchVariantGenerator"));
 const QuickCreateGenerator = lazy(() => import("./QuickCreateGenerator"));
 const BookModeGenerator = lazy(() => import("./BookModeGenerator"));
+const MakeupMapGenerator = lazy(() => import("./MakeupMapGenerator"));
 const ProductLibrary = lazy(() => import("./ProductLibrary"));
 
 function TabLoading() {
@@ -49,6 +50,7 @@ function TabLoading() {
 const TAB_CONFIG = [
   { id: "quick-create", label: "Quick Create", icon: Zap },
   { id: "book-mode", label: "Book Mode", icon: ListOrdered },
+  { id: "makeup-map", label: "Makeup Map", icon: Layers },
   { id: "cards", label: "Cards", icon: CreditCard },
   { id: "workbooks", label: "Workbooks", icon: BookOpen },
   { id: "coloring", label: "Coloring", icon: Palette },
@@ -114,6 +116,12 @@ export default function Home() {
           <TabsContent value="book-mode">
             <Suspense fallback={<TabLoading />}>
               <BookModeGenerator />
+            </Suspense>
+          </TabsContent>
+
+          <TabsContent value="makeup-map">
+            <Suspense fallback={<TabLoading />}>
+              <MakeupMapGenerator />
             </Suspense>
           </TabsContent>
 
