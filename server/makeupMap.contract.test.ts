@@ -57,6 +57,20 @@ describe("Makeup Map plan and Character Lock contracts", () => {
     expect(anchor).not.toMatch(/chain choker/i);
   });
 
+  it("keeps the choker as a non-makeup constant on look-specific step pages only", () => {
+    const plan = buildClownNo1MakeupMapPlan();
+    const prompts = plan.steps.map((_, index) => buildMakeupMapStepPrompt(plan, index));
+    const stylingConstant = "LOOK-SPECIFIC STYLING CONSTANT — NOT MAKEUP: Show one simple black chain choker below the jaw on every look-specific step page";
+
+    expect(buildMakeupMapFaceLockPrompt(plan)).not.toMatch(/chain choker/i);
+    expect(plan.steps.every(step => !/chain choker/i.test(step.layerPrompt))).toBe(true);
+    for (const prompt of prompts) expect(prompt).toContain(stylingConstant);
+    expect(plan.steps[1].layerPrompt).toContain("even, opaque white face-paint base");
+    expect(plan.steps[1].layerPrompt).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
+    expect(plan.steps[1].layerPrompt).toContain("White is the only pigment permitted; no color makeup anywhere");
+    expect(plan.steps[1].layerPrompt).not.toMatch(/chain choker/i);
+  });
+
   it("keeps every Clown No. 1 generation prompt scoped to one step and hard-excludes later layers", () => {
     const plan = buildClownNo1MakeupMapPlan();
     const prompts = plan.steps.map((_, index) => buildMakeupMapStepPrompt(plan, index));
@@ -72,7 +86,7 @@ describe("Makeup Map plan and Character Lock contracts", () => {
     expect(prompts[1]).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
     expect(prompts[1]).toContain("White is the only pigment permitted; no color makeup anywhere");
     expect(prompts[1]).toContain("HARD EXCLUSIONS — not applied yet: contour and shading; eye makeup; brow color; decorative face-paint details; lip color; setting products");
-    expect(prompts[1]).not.toMatch(/harlequin|dripping black|deep black lips|chain choker/i);
+    expect(prompts[1]).not.toMatch(/harlequin|dripping black|deep black lips/i);
     expect(prompts[2]).toContain("HARD EXCLUSIONS — not applied yet: eye makeup; brow color; decorative face-paint details; lip color; setting products");
     expect(prompts[3]).toContain("HARD EXCLUSIONS — not applied yet: brow color; decorative face-paint details; lip color; setting products");
     expect(prompts[4]).toContain("HARD EXCLUSIONS — not applied yet: decorative face-paint details; lip color; setting products");

@@ -411,12 +411,15 @@ export function buildMakeupMapStepPrompt(
   const futureLayers = plan.steps.slice(stepIndex + 1).map(future => exclusionLabel[future.id]);
   const hardExclusions = futureLayers.length
     ? `HARD EXCLUSIONS — not applied yet: ${futureLayers.join("; ")}. Do not add any part of these later layers, even if it appears in the overall look or a reference image.`
-    : "HARD EXCLUSIONS — no makeup layers remain to be added. Add no new makeup, color, shapes, or accessories.";
+    : "HARD EXCLUSIONS — no makeup layers remain to be added. Add no new makeup or color and introduce no other makeup shapes.";
   const referenceInstruction = stepIndex === 0
     ? "The first image is the fixed face/angle anchor. If another image is supplied, use it only for the current step's limited makeup cues."
     : "The first image is the fixed face/angle anchor; the second is the immediately previous makeup state. Preserve every existing layer from it exactly. If a third image is supplied, use it only for the current step's limited makeup cues; ignore every other look element.";
   const styleInstruction = hasStyleReference
     ? "Use the style reference only to inform the current step's specified makeup layer. Never reproduce other makeup layers visible in it or copy the person's identity, face, hair, age, or identifying details."
     : "Do not infer or add any makeup from the overall look name or description; follow only the current-step instruction and hard exclusions.";
-  return `Make one carefully controlled edit to the supplied original adult face chart for "${plan.lookName}". MODEL LOCK: ${plan.faceLock} STYLE LOCK: ${plan.styleLock}. ${referenceInstruction} Preserve the anchor face, expression, crop, head position, hair placement, lighting, and background. CURRENT STEP ONLY — ${step.title}: ${step.layerPrompt} ${hardExclusions} ${styleInstruction} Keep the face and camera angle unchanged. Add no text, numbers, brands, logos, watermark, or accessories.`;
+  const stylingConstant = /chain\s+choker/i.test(plan.lookDescription)
+    ? "LOOK-SPECIFIC STYLING CONSTANT — NOT MAKEUP: Show one simple black chain choker below the jaw on every look-specific step page. Keep it identical across steps; it is not part of the current makeup change and must never appear in the reusable Character Lock."
+    : "Do not add accessories; this look has no specified non-makeup styling constant.";
+  return `Make one carefully controlled edit to the supplied original adult face chart for "${plan.lookName}". MODEL LOCK: ${plan.faceLock} STYLE LOCK: ${plan.styleLock}. ${referenceInstruction} Preserve the anchor face, expression, crop, head position, hair placement, lighting, and background. CURRENT STEP ONLY — ${step.title}: ${step.layerPrompt} ${hardExclusions} ${styleInstruction} ${stylingConstant} Keep the face and camera angle unchanged. Add no text, numbers, brands, logos, or watermark.`;
 }
