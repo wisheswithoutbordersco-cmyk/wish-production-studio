@@ -31,7 +31,6 @@ import {
 } from "@shared/makeupMap";
 import { ENV } from "../_core/env";
 import { assemblePdf } from "../pdfAssembly";
-import { storagePut } from "../storage";
 import { getCharacterLock, insertCharacterLock, updateCharacterLock } from "../characterLockStore";
 import {
   getLatestMakeupMapRunRecord,
@@ -43,6 +42,10 @@ import {
 import {
   getPrivateCharacterLockImage,
   getPrivateMakeupMapReference,
+  getPrivateMakeupMapSourceImage,
+  putPrivateMakeupMapPagePng,
+  putPrivateMakeupMapPdf,
+  putPrivateMakeupMapSourceImage,
   putPrivateCharacterLockImage,
   putPrivateMakeupMapReference,
 } from "../makeupMapPrivateStorage";
@@ -149,6 +152,15 @@ function getUsageRecord(model: string, usage: ImageUsageResponse | undefined): M
 }
 function imageExtension(mimeType: string): string {
   return mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+}
+function sourceImageUrl(runId: string, taskNumber: number): string {
+  return `/api/makeup-map/runs/${encodeURIComponent(runId)}/source/${taskNumber}`;
+}
+function pageImageUrl(runId: string, pageNumber: number): string {
+  return `/api/makeup-map/runs/${encodeURIComponent(runId)}/pages/${pageNumber}`;
+}
+function pdfDownloadUrl(runId: string): string {
+  return `/api/makeup-map/runs/${encodeURIComponent(runId)}/pdf`;
 }
 async function callImageApi(
   prompt: string,
@@ -270,12 +282,8 @@ export async function createMakeupMapRun(input: unknown): Promise<MakeupMapRunSt
   if (savedCharacterLock?.imagePath) {
     try {
       const anchor = await getPrivateCharacterLockImage(savedCharacterLock.imagePath);
-      const publicCopy = await storagePut(
-        `products/makeup-map/${id}/source/generation-01.png`,
-        anchor,
-        "image/png"
-      );
-      tasks[0] = { ...tasks[0], status: "complete", imageUrl: publicCopy.url, isReusedCharacterLock: true };
+      await putPrivateMakeupMapSourceImage(id, 1, anchor);
+      tasks[0] = { ...tasks[0], status: "complete", imageUrl: sourceImageUrl(id, 1), isReusedCharacterLock: true };
       savedCharacterLock = { ...savedCharacterLock, updatedAt: now };
       await updateCharacterLock(savedCharacterLock);
     } catch (error) {
@@ -382,11 +390,6 @@ function assertTaskNumber(state: MakeupMapRunState, taskNumber: number): MakeupM
   if (!Number.isInteger(taskNumber) || taskNumber < 1 || taskNumber > state.tasks.length) throw new MakeupMapError("Generation number is outside the approved plan.");
   return state.tasks[taskNumber - 1];
 }
-async function readPublicAsset(url: string): Promise<Buffer> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Saved page asset could not be read (HTTP ${response.status}).`);
-  return Buffer.from(await response.arrayBuffer());
-}
 async function readPrivateReference(state: MakeupMapRunState): Promise<ImageInput | null> {
   if (!state.referenceImagePath) return null;
   const stored = await getPrivateMakeupMapReference(state.referenceImagePath);
@@ -430,8 +433,8 @@ export async function generateMakeupMapTaskAttempt(id: string, taskNumber: numbe
         const faceLockTask = state.tasks[0];
         const previousTask = state.tasks[taskNumber - 2];
         if (!faceLockTask.imageUrl || !previousTask?.imageUrl) throw new MakeupMapError("The face-lock or previous makeup image is missing.", 409, state);
-        const faceLockBytes = await readPublicAsset(faceLockTask.imageUrl);
-        const previousBytes = stepIndex === 0 ? null : await readPublicAsset(previousTask.imageUrl);
+        const faceLockBytes = await getPrivateMakeupMapSourceImage(state.id, 1);
+        const previousBytes = stepIndex === 0 ? null : await getPrivateMakeupMapSourceImage(state.id, taskNumber - 1);
         refs = [{ bytes: faceLockBytes, mimeType: "image/png", filename: "face-lock-anchor.png" }];
         if (previousBytes) refs.push({ bytes: previousBytes, mimeType: "image/png", filename: "previous-makeup-state.png" });
         if (styleReference) refs.push(styleReference);
@@ -461,11 +464,7 @@ export async function generateMakeupMapTaskAttempt(id: string, taskNumber: numbe
           updatedAt: new Date().toISOString(),
         });
       }
-      const stored = await storagePut(
-        `products/makeup-map/${id}/source/generation-${String(taskNumber).padStart(2, "0")}.png`,
-        generated.image,
-        "image/png"
-      );
+      await putPrivateMakeupMapSourceImage(id, taskNumber, generated.image);
       record = await loadRun(id);
       const current = record.state;
       const completed: MakeupMapRunState = {
@@ -473,7 +472,7 @@ export async function generateMakeupMapTaskAttempt(id: string, taskNumber: numbe
         status: record.stopRequested ? "stopped" : "ready",
         errorMessage: null,
         tasks: current.tasks.map(candidate => candidate.id === task.id
-          ? { ...candidate, status: "complete", imageUrl: stored.url, error: undefined }
+          ? { ...candidate, status: "complete", imageUrl: sourceImageUrl(id, taskNumber), error: undefined }
           : candidate),
         updatedAt: new Date().toISOString(),
       };
@@ -551,7 +550,7 @@ function blankPracticeChartSvg(): Buffer {
 async function buildProductPages(state: MakeupMapRunState): Promise<Array<{ title: string; bytes: Buffer }>> {
   const finalLookUrl = state.tasks[state.tasks.length - 1]?.imageUrl;
   if (!state.tasks[0]?.imageUrl || !finalLookUrl) throw new Error("The face-lock or finished-look image is missing.");
-  const finished = await readPublicAsset(finalLookUrl);
+  const finished = await getPrivateMakeupMapSourceImage(state.id, state.tasks.length);
   const pages: Array<{ title: string; bytes: Buffer }> = [];
   pages.push({ title: "Cover", bytes: await pageWithArt(finished, state.plan.lookName, "A step-by-step face-chart tutorial", "cover") });
   pages.push({ title: "Tools & Product Types", bytes: await sharp(toolsSvg(state.plan.lookName)).png().toBuffer() });
@@ -559,7 +558,7 @@ async function buildProductPages(state: MakeupMapRunState): Promise<Array<{ titl
     const step = state.plan.steps[index];
     const task = state.tasks[index + 1];
     if (!task?.imageUrl) throw new Error(`The generated ${step.title} face chart is missing.`);
-    const art = await readPublicAsset(task.imageUrl);
+    const art = await getPrivateMakeupMapSourceImage(state.id, index + 2);
     const title = `STEP ${String(index + 1).padStart(2, "0")} · ${step.title}`;
     pages.push({ title, bytes: await pageWithArt(art, title, step.instruction, "step") });
   }
@@ -588,16 +587,16 @@ export async function finalizeMakeupMapRun(id: string): Promise<MakeupMapRunStat
     for (let index = 0; index < pages.length; index++) {
       const page = pages[index];
       const filename = `${record.state.filename.replace(/\.pdf$/i, "")}-page-${String(index + 1).padStart(2, "0")}.png`;
-      const stored = await storagePut(`products/makeup-map/${id}/pages/${filename}`, page.bytes, "image/png");
-      assets.push({ pageNumber: index + 1, title: page.title, filename, pngUrl: stored.url });
+      await putPrivateMakeupMapPagePng(id, index + 1, page.bytes);
+      assets.push({ pageNumber: index + 1, title: page.title, filename, pngUrl: pageImageUrl(id, index + 1) });
     }
     const pdf = await buildPdfUnderLimit(pages);
-    const pdfStored = await storagePut(`products/makeup-map/${id}/${record.state.filename}`, pdf, "application/pdf");
+    await putPrivateMakeupMapPdf(id, pdf);
     const completed: MakeupMapRunState = {
       ...record.state,
       status: "complete",
       pageAssets: assets,
-      pdfUrl: pdfStored.url,
+      pdfUrl: pdfDownloadUrl(id),
       errorMessage: null,
       updatedAt: new Date().toISOString(),
     };
