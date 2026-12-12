@@ -1,4 +1,5 @@
 import { ENV } from "./_core/env";
+import { MAKEUP_MAP_MAX_TASK_ATTEMPTS } from "@shared/makeupMap";
 
 const BUCKET = "makeup-map-private";
 const BUCKET_FILE_SIZE_LIMIT = 50 * 1024 * 1024;
@@ -107,10 +108,14 @@ function validTaskNumber(taskNumber: number): void {
 function validPageNumber(pageNumber: number): void {
   if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > 99) throw new Error("The Makeup Map page number is invalid.");
 }
-function sourceImagePath(runId: string, taskNumber: number): string {
+function sourceImagePath(runId: string, taskNumber: number, sourceVersion = 1): string {
   validRunId(runId);
   validTaskNumber(taskNumber);
-  return `products/makeup-map/${runId}/source/generation-${String(taskNumber).padStart(2, "0")}.png`;
+  if (!Number.isInteger(sourceVersion) || sourceVersion < 1 || sourceVersion > MAKEUP_MAP_MAX_TASK_ATTEMPTS) {
+    throw new Error("The Makeup Map source version is invalid.");
+  }
+  const versionSuffix = sourceVersion === 1 ? "" : `-v${sourceVersion}`;
+  return `products/makeup-map/${runId}/source/generation-${String(taskNumber).padStart(2, "0")}${versionSuffix}.png`;
 }
 function pagePngPath(runId: string, pageNumber: number): string {
   validRunId(runId);
@@ -171,11 +176,20 @@ export async function getPrivateCharacterLockImage(path: string): Promise<Buffer
   return getPrivateObject(path, "Character Lock could not read its private face anchor");
 }
 
-export async function putPrivateMakeupMapSourceImage(runId: string, taskNumber: number, bytes: Buffer): Promise<void> {
-  await putPrivateObject(sourceImagePath(runId, taskNumber), bytes, "image/png", "Makeup Map could not save the private source image");
+export async function putPrivateMakeupMapSourceImage(
+  runId: string,
+  taskNumber: number,
+  bytes: Buffer,
+  sourceVersion = 1
+): Promise<void> {
+  await putPrivateObject(sourceImagePath(runId, taskNumber, sourceVersion), bytes, "image/png", "Makeup Map could not save the private source image");
 }
-export async function getPrivateMakeupMapSourceImage(runId: string, taskNumber: number): Promise<Buffer> {
-  return getPrivateObject(sourceImagePath(runId, taskNumber), "Makeup Map could not read the private source image");
+export async function getPrivateMakeupMapSourceImage(
+  runId: string,
+  taskNumber: number,
+  sourceVersion = 1
+): Promise<Buffer> {
+  return getPrivateObject(sourceImagePath(runId, taskNumber, sourceVersion), "Makeup Map could not read the private source image");
 }
 export async function putPrivateMakeupMapPagePng(runId: string, pageNumber: number, bytes: Buffer): Promise<void> {
   await putPrivateObject(pagePngPath(runId, pageNumber), bytes, "image/png", "Makeup Map could not save a private page PNG");

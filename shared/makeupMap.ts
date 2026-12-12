@@ -86,6 +86,7 @@ export type MakeupMapStatus =
 export type MakeupMapTaskStatus =
   | "pending"
   | "generating"
+  | "replacing"
   | "complete"
   | "failed";
 
@@ -142,6 +143,7 @@ export interface MakeupMapTaskState {
   attempts: number;
   status: MakeupMapTaskStatus;
   imageUrl?: string;
+  sourceVersion?: number;
   error?: string;
   usage: MakeupMapUsageRecord[];
 }

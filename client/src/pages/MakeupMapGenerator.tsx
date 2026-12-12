@@ -48,7 +48,7 @@ function store(key: string, value: string): void {
   try { window.localStorage.setItem(key, value); } catch { /* Server state remains resumable. */ }
 }
 function statusText(status: MakeupMapRunState["tasks"][number]["status"]): string {
-  return status === "complete" ? "Complete" : status === "generating" ? "Generating" : status === "failed" ? "Failed" : "Not generated";
+  return status === "complete" ? "Complete" : status === "generating" ? "Generating" : status === "replacing" ? "Replacing" : status === "failed" ? "Failed" : "Not generated";
 }
 function fileDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -175,6 +175,16 @@ export default function MakeupMapGenerator() {
   const completedCount = run?.tasks.filter(task => task.status === "complete" && !task.isReusedCharacterLock).length ?? 0;
   const progress = run ? Math.round(completedCount / run.generatedImageCount * 100) : 0;
   const allTasksComplete = Boolean(run && completedCount === run.generatedImageCount);
+  const latestCompletedStepIndex = run?.tasks.reduce(
+    (latest, task, index) => task.taskKind === "step" && task.status === "complete" ? index : latest,
+    -1
+  ) ?? -1;
+  const replacementCandidate = run && latestCompletedStepIndex >= 0 ? run.tasks[latestCompletedStepIndex] : null;
+  const canReplaceLatestStep = Boolean(
+    run?.status === "ready" &&
+    replacementCandidate?.attempts === 1 &&
+    run.tasks.slice(latestCompletedStepIndex + 1).every(task => task.status === "pending" && task.attempts === 0)
+  );
   const tryGenerate = async (isResume = false) => {
     if (!run || activeRef.current || isGenerating) return;
     activeRef.current = true; setIsGenerating(true); setError(""); setMessage(isResume ? "Resuming the saved checklist…" : "Generating one approved page…");
@@ -184,6 +194,13 @@ export default function MakeupMapGenerator() {
         const resumed = await request<ApiEnvelope<MakeupMapRunState>>(`/api/makeup-map/runs/${encodeURIComponent(current.id)}/resume`, { method: "POST" });
         if (!resumed.run) throw new Error("Could not resume the saved run.");
         current = resumed.run; updateRun(current);
+        const recoveredReplacement = current.tasks.find(task =>
+          task.status === "complete" && task.error?.startsWith("Replacement of ")
+        );
+        if (recoveredReplacement) {
+          setMessage(`${recoveredReplacement.title} replacement was interrupted; its previous image remains active. Review it before generating the next page.`);
+          return;
+        }
       }
       const taskIndex = current.tasks.findIndex(task => task.status !== "complete");
       if (taskIndex < 0) { setMessage("All image pages are complete. Assemble the PDF and PNG set next."); return; }
@@ -209,6 +226,22 @@ export default function MakeupMapGenerator() {
       if (result.run) updateRun(result.run);
       setMessage("Stopped. Completed pages remain saved; resume when ready.");
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Could not stop the run."); }
+  };
+  const replaceTask = async (taskNumber: number, title: string) => {
+    if (!run || activeRef.current || isGenerating) return;
+    activeRef.current = true; setIsGenerating(true); setError(""); setMessage(`Preparing a one-time replacement for ${title}…`);
+    try {
+      const result = await request<ApiEnvelope<MakeupMapRunState>>(
+        `/api/makeup-map/runs/${encodeURIComponent(run.id)}/tasks/${taskNumber}/replace`,
+        { method: "POST" }
+      );
+      if (!result.run) throw new Error("The replacement returned no saved state.");
+      updateRun(result.run);
+      setMessage(`${title} replaced. Review it before continuing to the next page.`);
+    } catch (requestError) {
+      if (requestError instanceof MakeupMapApiError && requestError.run) updateRun(requestError.run);
+      setError(requestError instanceof Error ? requestError.message : "The page replacement failed.");
+    } finally { activeRef.current = false; setIsGenerating(false); }
   };
   const finalize = async () => {
     if (!run || isFinalizing) return;
@@ -243,15 +276,29 @@ export default function MakeupMapGenerator() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div><h3 className="text-lg font-semibold">{run.plan.lookName}</h3><p className="text-xs text-muted-foreground">{run.productPageCount} product pages · {run.generatedImageCount} image generations · saved {new Date(run.updatedAt).toLocaleString()}</p></div>
-                <Button variant="outline" size="sm" onClick={newMap}>Start a new map</Button>
+                <Button variant="outline" size="sm" onClick={newMap} disabled={isGenerating || isFinalizing}>Start a new map</Button>
               </div>
               <Progress value={progress} aria-label="Generation progress" />
               <p className="text-xs text-muted-foreground">{completedCount} of {run.generatedImageCount} image generations complete ({progress}%). Character Lock “{run.characterLockName}” anchors later edits; each step edit also uses the preceding makeup state.</p>
               <div className="space-y-2">
                 {run.tasks.map((task, index) => (
                   <div key={task.id} className="flex items-start gap-3 rounded-lg border border-border/60 p-3">
-                    <span className="mt-0.5 text-muted-foreground">{task.status === "complete" ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : task.status === "generating" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Circle className="h-4 w-4" />}</span>
-                    <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-medium">{index + 1}. {task.title}</span><span className="text-xs text-muted-foreground">{task.isReusedCharacterLock ? "Saved Character Lock" : `${statusText(task.status)} · ${task.attempts}/${MAKEUP_MAP_MAX_TASK_ATTEMPTS} attempts`}</span></div>{task.instruction && <p className="mt-1 text-xs text-muted-foreground">{task.instruction}</p>}{task.error && <p className="mt-1 text-xs text-destructive">{task.error}</p>}{task.imageUrl && <a className="mt-2 inline-flex items-center gap-1 text-xs text-primary underline" href={task.imageUrl} target="_blank" rel="noreferrer"><FileImage className="h-3.5 w-3.5" />Open generated source image</a>}{task.usage.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">Logged usage: {task.usage.reduce((sum, usage) => sum + usage.imageInputTokens, 0).toLocaleString()} image-input · {task.usage.reduce((sum, usage) => sum + usage.textInputTokens, 0).toLocaleString()} text-input · {task.usage.reduce((sum, usage) => sum + usage.imageOutputTokens, 0).toLocaleString()} image-output tokens · {usd(task.usage.reduce((sum, usage) => sum + usage.estimatedCostUsd, 0))}</p>}</div>
+                    <span className="mt-0.5 text-muted-foreground">{task.status === "complete" ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : task.status === "generating" || task.status === "replacing" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Circle className="h-4 w-4" />}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-medium">{index + 1}. {task.title}</span><span className="text-xs text-muted-foreground">{task.isReusedCharacterLock ? "Saved Character Lock" : `${statusText(task.status)} · ${task.attempts}/${MAKEUP_MAP_MAX_TASK_ATTEMPTS} attempts`}</span></div>
+                      {task.instruction && <p className="mt-1 text-xs text-muted-foreground">{task.instruction}</p>}
+                      {task.error && <p className="mt-1 text-xs text-destructive">{task.error}</p>}
+                      {task.imageUrl && <a className="mt-2 inline-flex items-center gap-1 text-xs text-primary underline" href={task.imageUrl} target="_blank" rel="noreferrer"><FileImage className="h-3.5 w-3.5" />Open generated source image</a>}
+                      {canReplaceLatestStep && index === latestCompletedStepIndex && task.taskKind === "step" && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <Button variant="outline" size="sm" onClick={() => void replaceTask(index + 1, task.title)} disabled={isGenerating || isFinalizing}>
+                            <RefreshCw className="mr-2 h-3.5 w-3.5" />Replace {task.title} once
+                          </Button>
+                          <span className="text-xs text-muted-foreground">Uses this page’s one remaining retry. The saved image stays active unless the replacement is stored successfully.</span>
+                        </div>
+                      )}
+                      {task.usage.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">Logged usage: {task.usage.reduce((sum, usage) => sum + usage.imageInputTokens, 0).toLocaleString()} image-input · {task.usage.reduce((sum, usage) => sum + usage.textInputTokens, 0).toLocaleString()} text-input · {task.usage.reduce((sum, usage) => sum + usage.imageOutputTokens, 0).toLocaleString()} image-output tokens · {usd(task.usage.reduce((sum, usage) => sum + usage.estimatedCostUsd, 0))}</p>}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -263,7 +310,7 @@ export default function MakeupMapGenerator() {
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {allTasksComplete ? <Button onClick={finalize} disabled={isFinalizing}>{isFinalizing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}{isFinalizing ? "Assembling…" : "Assemble PDF + page PNGs"}</Button> : <Button onClick={() => void tryGenerate(run.status === "stopped")} disabled={isGenerating || run.status === "failed" || !nextTask}>{isGenerating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : nextTask?.attempts ? <RefreshCw className="mr-2 h-4 w-4" /> : <Play className="mr-2 h-4 w-4" />}{nextTask?.attempts ? "Retry this page once" : `Generate next page${nextTask ? `: ${nextTask.title}` : ""}`}</Button>}
+                  {allTasksComplete ? <Button onClick={finalize} disabled={isFinalizing || isGenerating || run.status === "running"}>{isFinalizing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}{isFinalizing ? "Assembling…" : "Assemble PDF + page PNGs"}</Button> : <Button onClick={() => void tryGenerate(run.status === "stopped")} disabled={isGenerating || run.status === "running" || run.status === "failed" || nextTask?.status === "replacing" || !nextTask}>{isGenerating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : nextTask?.attempts ? <RefreshCw className="mr-2 h-4 w-4" /> : <Play className="mr-2 h-4 w-4" />}{nextTask?.status === "replacing" ? "Replacing this page…" : nextTask?.attempts ? "Retry this page once" : `Generate next page${nextTask ? `: ${nextTask.title}` : ""}`}</Button>}
                   {run.status !== "stopped" && run.status !== "failed" && <Button variant="outline" onClick={stopRun} disabled={isGenerating}><Pause className="mr-2 h-4 w-4" />Stop</Button>}
                   {run.status === "failed" && <p className="self-center text-sm text-destructive">Run stopped after the one retry. No later images were generated.</p>}
                 </div>

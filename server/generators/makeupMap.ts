@@ -344,6 +344,29 @@ export async function resumeMakeupMapRun(id: string): Promise<MakeupMapRunState>
   const fresh = record.activeTask !== null && record.activeAt !== null && Date.now() - record.activeAt.getTime() < RUN_LEASE_TTL_MS;
   if (fresh) throw new MakeupMapError("A page is still finishing. Wait before resuming.", 409, record.state);
   let state = record.state;
+  const recoveryFilter = { leaseAvailableBefore: new Date(Date.now() - RUN_LEASE_TTL_MS) };
+  const interruptedReplacement = state.tasks.find(task => task.status === "replacing");
+  if (interruptedReplacement) {
+    const message = `Replacement of ${interruptedReplacement.title} was interrupted; its previous saved image remains active.`;
+    state = {
+      ...state,
+      status: "ready",
+      errorMessage: null,
+      tasks: state.tasks.map(task => task.id === interruptedReplacement.id
+        ? { ...task, status: "complete", error: message }
+        : task),
+      updatedAt: new Date().toISOString(),
+    };
+    const recovered = await updateMakeupMapRunRecord(id, {
+      state,
+      stopRequested: false,
+      activeTask: null,
+      activeAt: null,
+      activeToken: null,
+    }, recoveryFilter);
+    if (!recovered) throw new MakeupMapError("A page action started before recovery completed. Wait before resuming.", 409, (await loadRun(id)).state);
+    return state;
+  }
   const interrupted = state.tasks.find(task => task.status === "generating");
   if (interrupted) {
     const exhausted = interrupted.attempts >= MAKEUP_MAP_MAX_TASK_ATTEMPTS;
@@ -359,16 +382,18 @@ export async function resumeMakeupMapRun(id: string): Promise<MakeupMapRunState>
         : task),
       updatedAt: new Date().toISOString(),
     };
-    await updateMakeupMapRunRecord(id, {
+    const recovered = await updateMakeupMapRunRecord(id, {
       state,
       stopRequested: false,
       activeTask: null,
       activeAt: null,
       activeToken: null,
-    });
+    }, recoveryFilter);
+    if (!recovered) throw new MakeupMapError("A page action started before recovery completed. Wait before resuming.", 409, (await loadRun(id)).state);
   } else {
     state = { ...state, status: "ready", errorMessage: null, updatedAt: new Date().toISOString() };
-    await updateMakeupMapRunRecord(id, { state, stopRequested: false });
+    const recovered = await updateMakeupMapRunRecord(id, { state, stopRequested: false }, recoveryFilter);
+    if (!recovered) throw new MakeupMapError("A page action started before recovery completed. Wait before resuming.", 409, (await loadRun(id)).state);
   }
   return state;
 }
@@ -385,6 +410,25 @@ async function acquireLease(id: string, taskNumber: number): Promise<string> {
 }
 async function releaseLease(id: string, token: string): Promise<void> {
   await updateMakeupMapRunRecord(id, { activeTask: null, activeAt: null, activeToken: null }, { activeToken: token });
+}
+function startLeaseHeartbeat(id: string, token: string): { assertActive: () => void; stop: () => void } {
+  let failure: string | null = null;
+  const timer = setInterval(async () => {
+    if (failure) return;
+    try {
+      const renewed = await updateMakeupMapRunRecord(id, { activeAt: new Date() }, { activeToken: token });
+      if (!renewed) failure = "The Makeup Map action lost its run lease.";
+    } catch {
+      failure = "The Makeup Map action could not renew its run lease.";
+    }
+  }, Math.max(1_000, Math.floor(RUN_LEASE_TTL_MS / 3)));
+  timer.unref?.();
+  return {
+    assertActive: () => {
+      if (failure) throw new MakeupMapError(failure, 409);
+    },
+    stop: () => clearInterval(timer),
+  };
 }
 function assertTaskNumber(state: MakeupMapRunState, taskNumber: number): MakeupMapTaskState {
   if (!Number.isInteger(taskNumber) || taskNumber < 1 || taskNumber > state.tasks.length) throw new MakeupMapError("Generation number is outside the approved plan.");
@@ -405,6 +449,7 @@ export async function generateMakeupMapTaskAttempt(id: string, taskNumber: numbe
     if (state.status === "failed" || task.status === "failed" || task.attempts >= MAKEUP_MAP_MAX_TASK_ATTEMPTS) {
       throw new MakeupMapError(state.errorMessage || `Generation ${taskNumber} has used its one retry. No later pages will be generated.`, 409, state);
     }
+    if (task.status === "replacing") throw new MakeupMapError("This page replacement is still in progress.", 409, state);
     if (task.status === "complete") return state;
     const next = state.tasks.find(candidate => candidate.status !== "complete");
     if (next && next.id !== task.id) throw new MakeupMapError(`Generation ${next.pageNumber} is next in the saved checklist.`, 409, state);
@@ -433,8 +478,10 @@ export async function generateMakeupMapTaskAttempt(id: string, taskNumber: numbe
         const faceLockTask = state.tasks[0];
         const previousTask = state.tasks[taskNumber - 2];
         if (!faceLockTask.imageUrl || !previousTask?.imageUrl) throw new MakeupMapError("The face-lock or previous makeup image is missing.", 409, state);
-        const faceLockBytes = await getPrivateMakeupMapSourceImage(state.id, 1);
-        const previousBytes = stepIndex === 0 ? null : await getPrivateMakeupMapSourceImage(state.id, taskNumber - 1);
+        const faceLockBytes = await getPrivateMakeupMapSourceImage(state.id, 1, faceLockTask.sourceVersion ?? 1);
+        const previousBytes = stepIndex === 0
+          ? null
+          : await getPrivateMakeupMapSourceImage(state.id, taskNumber - 1, previousTask.sourceVersion ?? 1);
         refs = [{ bytes: faceLockBytes, mimeType: "image/png", filename: "face-lock-anchor.png" }];
         if (previousBytes) refs.push({ bytes: previousBytes, mimeType: "image/png", filename: "previous-makeup-state.png" });
         if (styleReference) refs.push(styleReference);
@@ -504,6 +551,140 @@ export async function generateMakeupMapTaskAttempt(id: string, taskNumber: numbe
   }
 }
 
+export async function replaceCompletedMakeupMapTask(id: string, taskNumber: number): Promise<MakeupMapRunState> {
+  const token = await acquireLease(id, taskNumber);
+  const heartbeat = startLeaseHeartbeat(id, token);
+  let attemptNumber = 0;
+  let generatedUsage: MakeupMapUsageRecord | undefined;
+  try {
+    let record = await loadRun(id);
+    const state = record.state;
+    const task = assertTaskNumber(state, taskNumber);
+    if (record.activeToken !== token) throw new MakeupMapError("Another page request is active. Wait before continuing.", 409, state);
+    if (record.stopRequested || state.status !== "ready") {
+      throw new MakeupMapError("Only a ready, paused Makeup Map run can replace an image.", 409, state);
+    }
+    if (task.taskKind !== "step" || task.status !== "complete" || !task.imageUrl || task.attempts !== 1) {
+      throw new MakeupMapError("Only a completed step with its one retry still available can be replaced.", 409, state);
+    }
+    if (state.tasks.slice(0, taskNumber - 1).some(candidate => candidate.status !== "complete")) {
+      throw new MakeupMapError("Complete earlier pages before replacing this page.", 409, state);
+    }
+    if (state.tasks.slice(taskNumber).some(candidate => candidate.status !== "pending" || candidate.attempts !== 0)) {
+      throw new MakeupMapError("Replace only the latest completed page, before generating any later page.", 409, state);
+    }
+    const stepIndex = state.plan.steps.findIndex(step => step.id === task.stageId);
+    if (stepIndex < 0) throw new MakeupMapError("The saved task no longer matches its approved plan.", 409, state);
+    const faceLockTask = state.tasks[0];
+    const previousTask = state.tasks[taskNumber - 2];
+    if (!faceLockTask?.imageUrl || !previousTask?.imageUrl) {
+      throw new MakeupMapError("The Character Lock or previous makeup image is missing.", 409, state);
+    }
+
+    attemptNumber = task.attempts + 1;
+    const replacing: MakeupMapRunState = {
+      ...state,
+      status: "running",
+      errorMessage: null,
+      tasks: state.tasks.map(candidate => candidate.id === task.id
+        ? { ...candidate, attempts: attemptNumber, status: "replacing", error: undefined }
+        : candidate),
+      updatedAt: new Date().toISOString(),
+    };
+    if (!await updateMakeupMapRunRecord(id, { state: replacing }, { activeToken: token, stopRequested: false })) {
+      throw new MakeupMapError("The replacement could not reserve this page. Reload the saved run and try again.", 409, state);
+    }
+
+    try {
+      heartbeat.assertActive();
+      record = await loadRun(id);
+      if (record.activeToken !== token || record.state.tasks[taskNumber - 1]?.status !== "replacing") {
+        throw new MakeupMapError("The replacement lost its run lease before image generation.", 409, record.state);
+      }
+      const styleReference = await readPrivateReference(replacing);
+      const faceLockBytes = await getPrivateMakeupMapSourceImage(id, 1, faceLockTask.sourceVersion ?? 1);
+      const previousBytes = stepIndex === 0
+        ? null
+        : await getPrivateMakeupMapSourceImage(id, taskNumber - 1, previousTask.sourceVersion ?? 1);
+      const refs: ImageInput[] = [{ bytes: faceLockBytes, mimeType: "image/png", filename: "face-lock-anchor.png" }];
+      if (previousBytes) refs.push({ bytes: previousBytes, mimeType: "image/png", filename: "previous-makeup-state.png" });
+      if (styleReference) refs.push(styleReference);
+      const prompt = buildMakeupMapStepPrompt(replacing.plan, stepIndex, Boolean(styleReference));
+      const generated = await callImageApi(prompt, refs, attemptNumber);
+      generatedUsage = generated.usage;
+      heartbeat.assertActive();
+      record = await loadRun(id);
+      if (record.activeToken !== token || record.state.tasks[taskNumber - 1]?.status !== "replacing") {
+        throw new MakeupMapError("The replacement lost its run lease before private staging.", 409, record.state);
+      }
+
+      // The versioned private object is only a staged candidate. The run keeps
+      // pointing at the old image until this upload and the state commit succeed.
+      await putPrivateMakeupMapSourceImage(id, taskNumber, generated.image, attemptNumber);
+
+      heartbeat.assertActive();
+      record = await loadRun(id);
+      if (record.activeToken !== token) {
+        throw new MakeupMapError("The replacement lease expired before its image could be committed.", 409, record.state);
+      }
+      const latestTask = assertTaskNumber(record.state, taskNumber);
+      if (latestTask.status !== "replacing" || latestTask.attempts !== attemptNumber) {
+        throw new MakeupMapError("The saved page changed before its replacement could be committed.", 409, record.state);
+      }
+      const completed: MakeupMapRunState = {
+        ...record.state,
+        status: record.stopRequested ? "stopped" : "ready",
+        errorMessage: null,
+        tasks: record.state.tasks.map(candidate => candidate.id === task.id
+          ? {
+              ...candidate,
+              status: "complete",
+              imageUrl: sourceImageUrl(id, taskNumber),
+              sourceVersion: attemptNumber,
+              usage: [...candidate.usage, generated.usage],
+              error: undefined,
+            }
+          : candidate),
+        updatedAt: new Date().toISOString(),
+      };
+      if (!await updateMakeupMapRunRecord(id, { state: completed }, { activeToken: token, stopRequested: record.stopRequested })) {
+        throw new MakeupMapError("The replacement was stored privately but its pointer could not be committed.", 503, record.state);
+      }
+      return completed;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The replacement failed.";
+      const latest = await loadRun(id);
+      const latestTask = assertTaskNumber(latest.state, taskNumber);
+      if (latestTask.status === "complete" && latestTask.sourceVersion === attemptNumber) return latest.state;
+      if (latest.activeToken !== token) {
+        throw new MakeupMapError(`Replacement did not commit; the previously saved ${task.title} image remains active. ${message}`, 409, latest.state);
+      }
+      const usageAlreadyLogged = generatedUsage && latestTask.usage.some(item => item.recordedAt === generatedUsage?.recordedAt);
+      const restored: MakeupMapRunState = {
+        ...latest.state,
+        status: latest.stopRequested ? "stopped" : "ready",
+        errorMessage: null,
+        tasks: latest.state.tasks.map(candidate => candidate.id === task.id
+          ? {
+              ...candidate,
+              status: "complete",
+              usage: generatedUsage && !usageAlreadyLogged ? [...candidate.usage, generatedUsage] : candidate.usage,
+              error: `Replacement failed; the previously saved image remains active. ${message}`,
+            }
+          : candidate),
+        updatedAt: new Date().toISOString(),
+      };
+      if (!await updateMakeupMapRunRecord(id, { state: restored }, { activeToken: token, stopRequested: latest.stopRequested })) {
+        throw new MakeupMapError(`Replacement did not commit; the previously saved ${task.title} image remains active. ${message}`, 503, latest.state);
+      }
+      throw new MakeupMapError(`Replacement failed; the previously saved ${task.title} image remains active. ${message}`, 502, restored);
+    }
+  } finally {
+    heartbeat.stop();
+    await releaseLease(id, token).catch(() => undefined);
+  }
+}
+
 function escapeXml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
@@ -548,9 +729,9 @@ function blankPracticeChartSvg(): Buffer {
   return Buffer.from(svg);
 }
 async function buildProductPages(state: MakeupMapRunState): Promise<Array<{ title: string; bytes: Buffer }>> {
-  const finalLookUrl = state.tasks[state.tasks.length - 1]?.imageUrl;
-  if (!state.tasks[0]?.imageUrl || !finalLookUrl) throw new Error("The face-lock or finished-look image is missing.");
-  const finished = await getPrivateMakeupMapSourceImage(state.id, state.tasks.length);
+  const finalTask = state.tasks[state.tasks.length - 1];
+  if (!state.tasks[0]?.imageUrl || !finalTask?.imageUrl) throw new Error("The face-lock or finished-look image is missing.");
+  const finished = await getPrivateMakeupMapSourceImage(state.id, state.tasks.length, finalTask.sourceVersion ?? 1);
   const pages: Array<{ title: string; bytes: Buffer }> = [];
   pages.push({ title: "Cover", bytes: await pageWithArt(finished, state.plan.lookName, "A step-by-step face-chart tutorial", "cover") });
   pages.push({ title: "Tools & Product Types", bytes: await sharp(toolsSvg(state.plan.lookName)).png().toBuffer() });
@@ -558,7 +739,7 @@ async function buildProductPages(state: MakeupMapRunState): Promise<Array<{ titl
     const step = state.plan.steps[index];
     const task = state.tasks[index + 1];
     if (!task?.imageUrl) throw new Error(`The generated ${step.title} face chart is missing.`);
-    const art = await getPrivateMakeupMapSourceImage(state.id, index + 2);
+    const art = await getPrivateMakeupMapSourceImage(state.id, index + 2, task.sourceVersion ?? 1);
     const title = `STEP ${String(index + 1).padStart(2, "0")} · ${step.title}`;
     pages.push({ title, bytes: await pageWithArt(art, title, step.instruction, "step") });
   }
@@ -578,20 +759,34 @@ async function buildPdfUnderLimit(pages: Array<{ title: string; bytes: Buffer }>
   throw new Error("The assembled PDF exceeds 20 MB after compression. Review page art before exporting.");
 }
 export async function finalizeMakeupMapRun(id: string): Promise<MakeupMapRunState> {
-  const record = await loadRun(id);
-  if (record.state.status === "complete") return record.state;
-  if (record.state.tasks.some(task => task.status !== "complete")) throw new MakeupMapError("Complete every saved generation page before assembling the kit.", 409, record.state);
+  const initial = await loadRun(id);
+  if (initial.state.status === "complete") return initial.state;
+  const token = await acquireLease(id, initial.state.tasks.length + 1);
+  const heartbeat = startLeaseHeartbeat(id, token);
   try {
+    let record = await loadRun(id);
+    if (record.activeToken !== token) throw new MakeupMapError("Another Makeup Map action is active. Wait before assembling the kit.", 409, record.state);
+    if (record.state.status === "complete") return record.state;
+    if (record.state.tasks.some(task => task.status !== "complete")) {
+      throw new MakeupMapError("Complete every saved generation page before assembling the kit.", 409, record.state);
+    }
+    heartbeat.assertActive();
     const pages = await buildProductPages(record.state);
     const assets = [];
     for (let index = 0; index < pages.length; index++) {
       const page = pages[index];
+      heartbeat.assertActive();
       const filename = `${record.state.filename.replace(/\.pdf$/i, "")}-page-${String(index + 1).padStart(2, "0")}.png`;
       await putPrivateMakeupMapPagePng(id, index + 1, page.bytes);
       assets.push({ pageNumber: index + 1, title: page.title, filename, pngUrl: pageImageUrl(id, index + 1) });
     }
+    heartbeat.assertActive();
     const pdf = await buildPdfUnderLimit(pages);
+    heartbeat.assertActive();
     await putPrivateMakeupMapPdf(id, pdf);
+    heartbeat.assertActive();
+    record = await loadRun(id);
+    if (record.activeToken !== token) throw new MakeupMapError("The assembly lease expired before the kit could be committed.", 409, record.state);
     const completed: MakeupMapRunState = {
       ...record.state,
       status: "complete",
@@ -600,13 +795,24 @@ export async function finalizeMakeupMapRun(id: string): Promise<MakeupMapRunStat
       errorMessage: null,
       updatedAt: new Date().toISOString(),
     };
-    await updateMakeupMapRunRecord(id, { state: completed });
+    if (!await updateMakeupMapRunRecord(id, { state: completed }, { activeToken: token, stopRequested: record.stopRequested })) {
+      throw new MakeupMapError("The assembled kit could not be committed to the saved run.", 503, record.state);
+    }
     return completed;
   } catch (error) {
+    if (error instanceof MakeupMapError && error.statusCode === 409) throw error;
     const message = error instanceof Error ? error.message : "Makeup Map assembly failed.";
-    const state = { ...record.state, status: "ready" as const, errorMessage: message, updatedAt: new Date().toISOString() };
-    await updateMakeupMapRunRecord(id, { state });
+    const latest = await loadRun(id);
+    if (latest.state.status === "complete") return latest.state;
+    if (latest.activeToken !== token) throw new MakeupMapError(message, 409, latest.state);
+    const state = { ...latest.state, status: "ready" as const, errorMessage: message, updatedAt: new Date().toISOString() };
+    if (!await updateMakeupMapRunRecord(id, { state }, { activeToken: token })) {
+      throw new MakeupMapError(message, 503, latest.state);
+    }
     throw new MakeupMapError(message, 500, state);
+  } finally {
+    heartbeat.stop();
+    await releaseLease(id, token).catch(() => undefined);
   }
 }
 

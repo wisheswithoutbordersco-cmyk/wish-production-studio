@@ -16,6 +16,7 @@ import {
   generateMakeupMapTaskAttempt,
   getLatestMakeupMapRun,
   getMakeupMapRun,
+  replaceCompletedMakeupMapTask,
   resumeMakeupMapRun,
   stopMakeupMapRun,
 } from "./generators/makeupMap";
@@ -151,11 +152,11 @@ makeupMapRouter.get("/api/makeup-map/runs/:id/source/:taskNumber", async (req: R
     const run = await getMakeupMapRun(id);
     const task = Number.isSafeInteger(taskNumber) ? run.tasks[taskNumber - 1] : undefined;
     const expectedUrl = `/api/makeup-map/runs/${encodeURIComponent(id)}/source/${taskNumber}`;
-    if (run.id !== id || !task || task.status !== "complete" || task.imageUrl !== expectedUrl) {
+    if (run.id !== id || !task || (task.status !== "complete" && task.status !== "replacing") || task.imageUrl !== expectedUrl) {
       sendAssetNotFound(res);
       return;
     }
-    const bytes = await getPrivateMakeupMapSourceImage(id, taskNumber);
+    const bytes = await getPrivateMakeupMapSourceImage(id, taskNumber, task.sourceVersion ?? 1);
     sendPrivateAsset(res, bytes, "image/png", `${id}-source-${String(taskNumber).padStart(2, "0")}.png`);
   } catch (error) {
     sendError(res, error);
@@ -214,6 +215,18 @@ makeupMapRouter.post("/api/makeup-map/runs/:id/tasks/:taskNumber/attempt", async
   try {
     const taskNumber = Number(req.params.taskNumber);
     res.json({ run: clientSafeRun(await generateMakeupMapTaskAttempt(req.params.id, taskNumber)) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+makeupMapRouter.post("/api/makeup-map/runs/:id/tasks/:taskNumber/replace", async (req: Request, res: Response) => {
+  try {
+    const taskNumber = Number(req.params.taskNumber);
+    if (!/^[1-9][0-9]*$/.test(req.params.taskNumber) || !Number.isSafeInteger(taskNumber)) {
+      res.status(400).json({ error: "The Makeup Map task number is invalid." });
+      return;
+    }
+    res.json({ run: clientSafeRun(await replaceCompletedMakeupMapTask(req.params.id, taskNumber)) });
   } catch (error) {
     sendError(res, error);
   }

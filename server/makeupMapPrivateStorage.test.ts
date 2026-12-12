@@ -128,4 +128,22 @@ describe("Makeup Map private bucket lookup", () => {
     await expect(storage.getPrivateMakeupMapPdf("../other-run")).rejects.toThrow("The Makeup Map run ID is invalid.");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("stages a replacement at a distinct private source version without overwriting version 1", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ public: false, allowed_mime_types: null }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(Buffer.from("private-replacement"), { status: 200, headers: { "Content-Type": "image/png" } }));
+
+    await storage.putPrivateMakeupMapSourceImage("run_123", 3, Buffer.from("candidate"), 2);
+    await expect(storage.getPrivateMakeupMapSourceImage("run_123", 3, 2)).resolves.toEqual(Buffer.from("private-replacement"));
+
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://unit-test.supabase.co/storage/v1/object/makeup-map-private/products/makeup-map/run_123/source/generation-03-v2.png"
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(fetchMock.mock.calls[1]?.[0]);
+    expect(fetchMock.mock.calls[1]?.[1]?.headers).toMatchObject({ "Content-Type": "image/png", "x-upsert": "true" });
+    await expect(storage.getPrivateMakeupMapSourceImage("run_123", 3, 3)).rejects.toThrow("The Makeup Map source version is invalid.");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });

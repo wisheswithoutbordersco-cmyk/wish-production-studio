@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getPrivateMakeupMapSourceImage: vi.fn(),
   getPrivateMakeupMapPagePng: vi.fn(),
   getPrivateMakeupMapPdf: vi.fn(),
+  replaceCompletedMakeupMapTask: vi.fn(),
   noop: vi.fn(),
 }));
 
@@ -40,6 +41,7 @@ vi.mock("./generators/makeupMap", () => ({
   getLatestMakeupMapRun: mocks.noop,
   getMakeupMapRun: mocks.getMakeupMapRun,
   resumeMakeupMapRun: mocks.noop,
+  replaceCompletedMakeupMapTask: mocks.replaceCompletedMakeupMapTask,
   stopMakeupMapRun: mocks.noop,
 }));
 
@@ -144,7 +146,34 @@ describe("private Makeup Map asset routes", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("content-disposition")).toContain("inline");
-    expect(mocks.getPrivateMakeupMapSourceImage).toHaveBeenCalledWith(RUN_ID, 1);
+    expect(mocks.getPrivateMakeupMapSourceImage).toHaveBeenCalledWith(RUN_ID, 1, 1);
+  });
+
+  it("serves only the committed versioned source pointer and keeps replacement reads private", async () => {
+    const cookie = await ownerCookie();
+    const replacement = completeRun();
+    replacement.tasks[0]!.sourceVersion = 2;
+    mocks.getMakeupMapRun.mockResolvedValueOnce(replacement);
+
+    const response = await fetch(`${baseUrl}${sourceUrl}`, { headers: { cookie } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(mocks.getPrivateMakeupMapSourceImage).toHaveBeenCalledWith(RUN_ID, 1, 2);
+  });
+
+  it("requires the owner session before the completed-page replacement route runs", async () => {
+    mocks.replaceCompletedMakeupMapTask.mockResolvedValue(completeRun());
+    const denied = await fetch(`${baseUrl}/api/makeup-map/runs/${RUN_ID}/tasks/3/replace`, { method: "POST" });
+    expect(denied.status).toBe(401);
+    expect(mocks.replaceCompletedMakeupMapTask).not.toHaveBeenCalled();
+
+    const cookie = await ownerCookie();
+    const allowed = await fetch(`${baseUrl}/api/makeup-map/runs/${RUN_ID}/tasks/3/replace`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(allowed.status).toBe(200);
+    expect(mocks.replaceCompletedMakeupMapTask).toHaveBeenCalledWith(RUN_ID, 3);
   });
 
   it("does not serve stale public source URLs or incomplete exports", async () => {
