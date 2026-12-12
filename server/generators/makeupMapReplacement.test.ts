@@ -163,7 +163,12 @@ describe("completed Makeup Map step replacement", () => {
 
     const request = vi.mocked(fetch).mock.calls[0]?.[1];
     const form = request?.body as FormData;
-    expect(form.get("prompt")).toContain(`Look brief: ${original.plan.lookDescription}`);
+    const prompt = String(form.get("prompt"));
+    expect(prompt).toContain("CURRENT STEP ONLY — Base");
+    expect(prompt).toContain("even, opaque white face-paint base");
+    expect(prompt).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
+    expect(prompt).toContain("HARD EXCLUSIONS — not applied yet");
+    expect(prompt).not.toContain(original.plan.lookDescription);
     expect(form.getAll("image[]")).toHaveLength(2);
     expect((form.getAll("image[]")[0] as File).name).toBe("face-lock-anchor.png");
     expect((form.getAll("image[]")[1] as File).name).toBe("previous-makeup-state.png");

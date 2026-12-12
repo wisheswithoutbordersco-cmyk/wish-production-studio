@@ -23,56 +23,56 @@ export const MAKEUP_MAP_STAGES = [
     title: "Skin Prep",
     instruction: "Cleanse and moisturize; let skin prep absorb before makeup.",
     layerPrompt:
-      "Show only clean, moisturized skin with a subtle hydrated finish. Do not add color cosmetics or change facial features.",
+      "Current change only: show clean, moisturized bare skin with a subtle hydrated finish. This is skincare prep, not makeup.",
   },
   {
     id: "base",
     title: "Base",
     instruction: "Apply the planned base evenly, keeping eye and lip edges crisp.",
     layerPrompt:
-      "Add only the planned base layer described by the approved look brief. Keep edges clean around the eyes and lips and preserve the exact face and framing.",
+      "Current change only: apply the approved base evenly to facial skin, leaving the eyes and lips untouched. Preserve the exact face and framing.",
   },
   {
     id: "contour",
     title: "Contour & Shading",
     instruction: "Add the planned contour and shading without covering the base.",
     layerPrompt:
-      "Add only the planned contour and shading described by the approved look brief. Preserve the base and keep the same face and framing.",
+      "Current change only: add the approved contour and shading. Preserve the existing base and the same face and framing.",
   },
   {
     id: "eyes",
     title: "Eyes",
     instruction: "Build the planned eye design with clean, balanced edges.",
     layerPrompt:
-      "Add only the planned eye makeup from the approved look brief, following its colors and shapes. Keep both sides balanced and preserve every prior layer.",
+      "Current change only: add the approved eye design, keeping both sides balanced. Preserve every prior layer.",
   },
   {
     id: "brows",
     title: "Brows",
     instruction: "Define the brows to complement the planned eye design.",
     layerPrompt:
-      "Add only the planned brow treatment described by the approved look brief. Preserve the existing eye design and all earlier makeup.",
+      "Current change only: define the brows as specified for this step. Preserve the existing eye design and all earlier makeup.",
   },
   {
     id: "detail-paint",
     title: "Detail Paint",
     instruction: "Add the planned graphic details with controlled, crisp edges.",
     layerPrompt:
-      "Add only the planned face-paint details described by the approved look brief. Keep the details deliberate, balanced, and clean-edged; preserve every prior layer.",
+      "Current change only: add the face-paint details specified for this step. Keep them deliberate, balanced, and clean-edged; preserve every prior layer.",
   },
   {
     id: "lips",
     title: "Lips",
     instruction: "Outline and fill the lips in the planned shade.",
     layerPrompt:
-      "Add only the planned lip outline and color described by the approved look brief. Keep the mouth shape and all prior makeup exactly as shown.",
+      "Current change only: outline and fill the lips in the shade specified for this step. Keep the mouth shape and all prior makeup exactly as shown.",
   },
   {
     id: "setting",
     title: "Setting",
     instruction: "Set the look lightly without smudging the finished details.",
     layerPrompt:
-      "Apply only a subtle finished, set appearance; do not add new makeup, change colors, or disturb any existing layer.",
+      "Current change only: apply a subtle finished, set appearance; do not add new makeup, change colors, or disturb any existing layer.",
   },
 ] as const;
 
@@ -220,32 +220,38 @@ export function buildClownNo1MakeupMapPlan(
 ): MakeupMapPlan {
   const steps = DEFAULT_STEPS.map(step => ({ ...step }));
   const overrides: Partial<Record<MakeupMapStageId, Partial<MakeupMapPlanStep>>> = {
-    "skin-prep": { instruction: "Prep clean skin; moisturize and let it absorb." },
+    "skin-prep": {
+      instruction: "Prep clean skin; moisturize and let it absorb.",
+      layerPrompt: "Current change only: show clean, moisturized bare skin with a subtle hydrated finish. Apply no makeup.",
+    },
     base: {
       instruction: "Press on an even white base; keep eyes and lips clean.",
-      layerPrompt: "Add only an even opaque white face-paint base, with crisp edges around eyes and lips. Preserve the exact face and framing.",
+      layerPrompt: "Current change only: apply an even, opaque white face-paint base to facial skin. Leave eyelids, the eye area, and lips completely bare and unpainted. White is the only pigment permitted; no color makeup anywhere.",
     },
     contour: {
       instruction: "Shade cheek hollows and temples with cool charcoal.",
-      layerPrompt: "Add only cool charcoal contour and soft gray shading at cheek hollows and temples, leaving bright highlights. Keep the white base unchanged.",
+      layerPrompt: "Current change only: add cool charcoal contour and soft gray shading at cheek hollows and temples, leaving bright highlights. Keep the white base unchanged.",
     },
     eyes: {
       instruction: "Draw crisp black liner and balanced harlequin diamonds.",
-      layerPrompt: "Add only sharp black graphic liner and symmetrical harlequin diamond shapes around both eyes, aligned to the face. Preserve all prior layers.",
+      layerPrompt: "Current change only: add sharp black graphic liner and symmetrical harlequin diamond shapes around both eyes, aligned to the face. Preserve all prior layers.",
     },
     brows: {
       instruction: "Define brows in black to frame the diamond eyes.",
-      layerPrompt: "Add only clean, defined black brows that frame the existing eye design. Preserve every prior makeup layer and the same face.",
+      layerPrompt: "Current change only: add clean, defined black brows that frame the existing eye design. Preserve every prior makeup layer and the same face.",
     },
     "detail-paint": {
       instruction: "Add deliberate black paint drips and clown accents.",
-      layerPrompt: "Add only a few deliberate black paint drips beneath the eye/cheek design and small clown accents. Keep the pattern balanced and do not alter previous layers.",
+      layerPrompt: "Current change only: add a few deliberate black paint drips beneath the eye/cheek design and small clown accents. Keep the pattern balanced and do not alter previous layers.",
     },
     lips: {
       instruction: "Outline lips cleanly; fill them solid black.",
-      layerPrompt: "Add only a crisp black lip outline and solid black fill. Keep the mouth shape and all prior makeup exactly as shown.",
+      layerPrompt: "Current change only: add a crisp black lip outline and solid black fill. Keep the mouth shape and all prior makeup exactly as shown.",
     },
-    setting: { instruction: "Set the design lightly without smudging the paint." },
+    setting: {
+      instruction: "Set the design lightly without smudging the paint.",
+      layerPrompt: "Current change only: lightly set the existing makeup without smudging or changing it. Add no new makeup, color, shapes, or accessories.",
+    },
   };
   return validateMakeupMapPlan({
     lookName,
@@ -392,16 +398,25 @@ export function buildMakeupMapStepPrompt(
     throw new Error("Step index is outside the approved Makeup Map plan.");
   }
   const step = plan.steps[stepIndex];
+  const exclusionLabel: Record<MakeupMapStageId, string> = {
+    "skin-prep": "skincare prep",
+    base: "base makeup",
+    contour: "contour and shading",
+    eyes: "eye makeup",
+    brows: "brow color",
+    "detail-paint": "decorative face-paint details",
+    lips: "lip color",
+    setting: "setting products",
+  };
+  const futureLayers = plan.steps.slice(stepIndex + 1).map(future => exclusionLabel[future.id]);
+  const hardExclusions = futureLayers.length
+    ? `HARD EXCLUSIONS — not applied yet: ${futureLayers.join("; ")}. Do not add any part of these later layers, even if it appears in the overall look or a reference image.`
+    : "HARD EXCLUSIONS — no makeup layers remain to be added. Add no new makeup, color, shapes, or accessories.";
   const referenceInstruction = stepIndex === 0
-    ? "The first image is the fixed face/angle anchor. If another image is supplied, it is look-style inspiration only."
-    : "The first image is the fixed face/angle anchor; the second is the immediately previous makeup state. Preserve every existing layer from it exactly. If a third image is supplied, it is look-style inspiration only.";
-  const accessoryInstruction = /chain\s+choker/i.test(plan.lookDescription)
-    ? stepIndex === 0
-      ? "Add a simple black chain choker below the jaw as styling, not makeup, and preserve it in later images."
-      : "Preserve the existing simple black chain choker unchanged; add no new accessories."
-    : "Do not add necklaces, chokers, or other accessories.";
+    ? "The first image is the fixed face/angle anchor. If another image is supplied, use it only for the current step's limited makeup cues."
+    : "The first image is the fixed face/angle anchor; the second is the immediately previous makeup state. Preserve every existing layer from it exactly. If a third image is supplied, use it only for the current step's limited makeup cues; ignore every other look element.";
   const styleInstruction = hasStyleReference
-    ? "Use the look-style reference only for makeup colors, motifs, and styling cues. Never copy that person's face, identity, hair, age, or identifying details."
-    : "Use the approved text look brief for aesthetic guidance only; never copy a real person's identity or facial features.";
-  return `Make one carefully controlled edit to the supplied original adult face chart for "${plan.lookName}". MODEL LOCK: ${plan.faceLock} STYLE LOCK: ${plan.styleLock}. ${referenceInstruction} Preserve the anchor face, expression, crop, head position, hair placement, lighting, and background. Add ONLY this next layer, ${step.title}: ${step.layerPrompt} Look brief: ${plan.lookDescription || "Use the supplied style-reference image for makeup aesthetics only."}. ${styleInstruction} ${accessoryInstruction} Keep the face and camera angle unchanged. Add no text, numbers, brands, logos, or watermark.`;
+    ? "Use the style reference only to inform the current step's specified makeup layer. Never reproduce other makeup layers visible in it or copy the person's identity, face, hair, age, or identifying details."
+    : "Do not infer or add any makeup from the overall look name or description; follow only the current-step instruction and hard exclusions.";
+  return `Make one carefully controlled edit to the supplied original adult face chart for "${plan.lookName}". MODEL LOCK: ${plan.faceLock} STYLE LOCK: ${plan.styleLock}. ${referenceInstruction} Preserve the anchor face, expression, crop, head position, hair placement, lighting, and background. CURRENT STEP ONLY — ${step.title}: ${step.layerPrompt} ${hardExclusions} ${styleInstruction} Keep the face and camera angle unchanged. Add no text, numbers, brands, logos, watermark, or accessories.`;
 }

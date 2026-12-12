@@ -50,15 +50,35 @@ describe("Makeup Map plan and Character Lock contracts", () => {
     expect(estimate.estimateScope.toLowerCase()).toContain("plan-model tokens");
   });
 
-  it("keeps the reusable character anchor neutral and applies the choker only to this look", () => {
+  it("keeps the reusable character anchor neutral", () => {
     const plan = buildClownNo1MakeupMapPlan();
     const anchor = buildMakeupMapFaceLockPrompt(plan);
-    const firstStep = buildMakeupMapStepPrompt(plan, 0);
-    const laterStep = buildMakeupMapStepPrompt(plan, 1);
     expect(anchor).toContain("neutral for reuse across different looks and modes");
     expect(anchor).not.toMatch(/chain choker/i);
-    expect(firstStep).toContain("Add a simple black chain choker");
-    expect(laterStep).toContain("Preserve the existing simple black chain choker");
+  });
+
+  it("keeps every Clown No. 1 generation prompt scoped to one step and hard-excludes later layers", () => {
+    const plan = buildClownNo1MakeupMapPlan();
+    const prompts = plan.steps.map((_, index) => buildMakeupMapStepPrompt(plan, index));
+    expect(prompts).toHaveLength(8);
+    for (const [index, prompt] of prompts.entries()) {
+      expect(prompt).toContain(`CURRENT STEP ONLY — ${plan.steps[index].title}`);
+      expect(prompt).toContain("HARD EXCLUSIONS");
+      expect(prompt).not.toContain(plan.lookDescription);
+      expect(prompt).toMatch(/do not infer or add any makeup from the overall look name or description/i);
+    }
+    expect(prompts[0]).toContain("HARD EXCLUSIONS — not applied yet: base makeup; contour and shading; eye makeup; brow color; decorative face-paint details; lip color; setting products");
+    expect(prompts[1]).toContain("even, opaque white face-paint base");
+    expect(prompts[1]).toContain("Leave eyelids, the eye area, and lips completely bare and unpainted");
+    expect(prompts[1]).toContain("White is the only pigment permitted; no color makeup anywhere");
+    expect(prompts[1]).toContain("HARD EXCLUSIONS — not applied yet: contour and shading; eye makeup; brow color; decorative face-paint details; lip color; setting products");
+    expect(prompts[1]).not.toMatch(/harlequin|dripping black|deep black lips|chain choker/i);
+    expect(prompts[2]).toContain("HARD EXCLUSIONS — not applied yet: eye makeup; brow color; decorative face-paint details; lip color; setting products");
+    expect(prompts[3]).toContain("HARD EXCLUSIONS — not applied yet: brow color; decorative face-paint details; lip color; setting products");
+    expect(prompts[4]).toContain("HARD EXCLUSIONS — not applied yet: decorative face-paint details; lip color; setting products");
+    expect(prompts[5]).toContain("HARD EXCLUSIONS — not applied yet: lip color; setting products");
+    expect(prompts[6]).toContain("HARD EXCLUSIONS — not applied yet: setting products");
+    expect(prompts[7]).toContain("HARD EXCLUSIONS — no makeup layers remain to be added");
   });
 
   it("rejects a reordered plan that violates makeup dependencies", () => {
