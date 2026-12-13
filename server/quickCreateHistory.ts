@@ -3,6 +3,8 @@ import { storageGet, storageList, type StorageObjectInfo } from "./storage";
 const QUICK_CREATE_METADATA_PREFIX = "products/quick-create/";
 const QUICK_CREATE_PAGES_PREFIX = "pages/quick-create/";
 const STORAGE_PAGE_SIZE = 1000;
+// A full 100th page fails rather than assuming the listing is complete.
+const MAX_STORAGE_LIST_PAGES = 100;
 
 export interface RecentQuickCreateImage {
   id: string;
@@ -43,6 +45,46 @@ function timestamp(value: string | null | undefined): number {
   if (!value) return 0;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function listAllPages(prefix: string): Promise<StorageObjectInfo[]> {
+  const files: StorageObjectInfo[] = [];
+  const seenPages = new Set<string>();
+  const seenObjects = new Set<string>();
+  for (let pageIndex = 0; pageIndex < MAX_STORAGE_LIST_PAGES; pageIndex += 1) {
+    const offset = pageIndex * STORAGE_PAGE_SIZE;
+    const page = await storageList(prefix, {
+      limit: STORAGE_PAGE_SIZE,
+      offset,
+      sortBy: { column: "name", order: "asc" },
+    });
+    if (page.length === 0) break;
+
+    const signature = JSON.stringify(
+      page.map(file => [file.name, file.created_at, file.updated_at])
+    );
+    if (seenPages.has(signature)) {
+      throw new Error(`Storage listing repeated a page for ${prefix}`);
+    }
+    seenPages.add(signature);
+    let addedObjects = 0;
+    for (const file of page) {
+      if (seenObjects.has(file.name)) continue;
+      seenObjects.add(file.name);
+      files.push(file);
+      addedObjects += 1;
+    }
+    if (page.length < STORAGE_PAGE_SIZE) break;
+    if (addedObjects === 0) {
+      throw new Error(`Storage listing made no object-name progress for ${prefix}`);
+    }
+    if (pageIndex === MAX_STORAGE_LIST_PAGES - 1) {
+      throw new Error(
+        `Storage listing exceeded the ${MAX_STORAGE_LIST_PAGES}-page safety limit for ${prefix}`
+      );
+    }
+  }
+  return files;
 }
 
 async function readQuickCreateMetadata(
@@ -105,16 +147,13 @@ export async function listRecentQuickCreateImages(
   const limit = Number.isFinite(requestedLimit)
     ? Math.max(1, Math.min(10, Math.floor(requestedLimit)))
     : 10;
-  const metadataFiles = await storageList(QUICK_CREATE_METADATA_PREFIX, {
-    limit: STORAGE_PAGE_SIZE,
-    offset: 0,
-    search: "_meta_",
-    sortBy: { column: "created_at", order: "desc" },
-  });
+  const metadataFiles = await listAllPages(QUICK_CREATE_METADATA_PREFIX);
   const candidates = metadataFiles
     .filter(file => /_meta(?:_[a-f0-9]{8})?\.json$/i.test(basename(file.name)))
     .sort(
-      (left, right) => timestamp(right.created_at) - timestamp(left.created_at)
+      (left, right) =>
+        timestamp(right.created_at) - timestamp(left.created_at) ||
+        left.name.localeCompare(right.name)
     );
 
   const recentImages: RecentQuickCreateImage[] = [];
@@ -123,18 +162,18 @@ export async function listRecentQuickCreateImages(
     if (!metadata) continue;
 
     const pagePrefix = `${QUICK_CREATE_PAGES_PREFIX}${metadata.jobId}/`;
-    const pageFiles = await storageList(pagePrefix, {
-      limit: STORAGE_PAGE_SIZE,
-      offset: 0,
-      sortBy: { column: "created_at", order: "desc" },
-    });
+    const pageFiles = await listAllPages(pagePrefix);
     const images = pageFiles
       .map(page => toStoredPageImage(pagePrefix, page))
       .filter((page): page is StoredPageImage => page !== null)
       .sort((left, right) => {
         const dateOrder =
           timestamp(right.createdAt) - timestamp(left.createdAt);
-        return dateOrder || right.pageNumber - left.pageNumber;
+        return (
+          dateOrder ||
+          right.pageNumber - left.pageNumber ||
+          left.key.localeCompare(right.key)
+        );
       });
     const title = metadata.prompt?.trim().slice(0, 80) || "Quick Create";
 
