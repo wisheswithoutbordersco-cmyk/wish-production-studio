@@ -84,7 +84,7 @@ async function prepareMainShapeRevisionSource(): Promise<NailModeRunState> {
   };
   const run = await createNailModeRun({ approved: true, plan });
   const tasks = run.tasks.map((task, index) => {
-    const version = index === 22 ? 2 : 1;
+    const version = index === 13 || index === 22 ? 2 : 1;
     return {
       ...task,
       status: "complete" as const,
@@ -260,6 +260,7 @@ describe("Nail Mode run approval gates", () => {
 
   it("forks the rose revision through approved Base color, keeps later tasks pending, and uses the private supplied reference for task 24 only", async () => {
     const source = await prepareMainShapeRevisionSource();
+    source.tasks[13].imageUrl = `/api/nail-mode/runs/${source.id}/source/14`;
     const originalSnapshot = JSON.parse(JSON.stringify(source));
     const referenceBytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 132, g: 18, b: 40 } } }).jpeg().toBuffer();
 
@@ -280,7 +281,9 @@ describe("Nail Mode run approval gates", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(db.update).not.toHaveBeenCalled();
     expect(storage.getSource).toHaveBeenCalledTimes(23);
+    expect(storage.getSource).toHaveBeenCalledWith(source.id, 14, 2);
     expect(storage.getSource).toHaveBeenCalledWith(source.id, 23, 2);
+    expect(storage.putSource).toHaveBeenCalledWith(fork.id, 14, expect.any(Buffer), 2);
     expect(storage.putSource).toHaveBeenCalledWith(fork.id, 23, expect.any(Buffer), 2);
     expect(storage.putRevisionReference).toHaveBeenCalledWith(fork.id, referenceBytes, "image/jpeg");
     expect(JSON.parse(JSON.stringify(db.records.get(source.id)?.state))).toEqual(originalSnapshot);
@@ -302,6 +305,27 @@ describe("Nail Mode run approval gates", () => {
     expect(generated.tasks[23]).toMatchObject({ status: "complete", attempts: 1, reviewApproved: false, sourceVersion: 1 });
     expect(generated.tasks[24].status).toBe("pending");
     expect(generated.tasks[25].status).toBe("pending");
+  });
+
+  it("aborts before writing a fork when an approved private source image is missing", async () => {
+    const source = await prepareMainShapeRevisionSource();
+    source.tasks[13].imageUrl = `/api/nail-mode/runs/${source.id}/source/14`;
+    const originalSnapshot = JSON.parse(JSON.stringify(source));
+    storage.getSource.mockImplementation(async (_runId: string, taskNumber: number) => {
+      if (taskNumber === 14) throw new Error("Private storage returned HTTP 404.");
+      return Buffer.from("approved-source-image");
+    });
+    const referenceBytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 132, g: 18, b: 40 } } }).jpeg().toBuffer();
+
+    await expect(forkNailModeMainShapeRevision(source.id, referenceBytes, "image/jpeg")).rejects.toThrow(/task 14.*no revision fork was created/);
+
+    expect(storage.getSource).toHaveBeenCalledTimes(14);
+    expect(storage.putSource).not.toHaveBeenCalled();
+    expect(storage.putRevisionReference).not.toHaveBeenCalled();
+    expect(db.insert).toHaveBeenCalledOnce();
+    expect(db.update).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(JSON.parse(JSON.stringify(db.records.get(source.id)?.state))).toEqual(originalSnapshot);
   });
 
   it("rejects unreadable references before locking or changing the source run", async () => {

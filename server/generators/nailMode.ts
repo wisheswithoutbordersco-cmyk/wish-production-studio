@@ -216,7 +216,7 @@ function assertMainShapeRevisionSource(state: NailModeRunState): void {
   }
   for (let index = 0; index < 23; index++) {
     const task = state.tasks[index];
-    if (!task || task.status !== "complete" || !task.reviewApproved || !task.sourceVersion || task.imageUrl !== sourceUrl(state.id, index + 1, task.sourceVersion)) {
+    if (!task || task.status !== "complete" || !task.reviewApproved || !task.sourceVersion) {
       throw new NailModeError("Approve and save every image through the antique-ivory Base color before creating this revision.", 409, state);
     }
   }
@@ -242,6 +242,20 @@ export async function forkNailModeMainShapeRevision(
   const source = sourceRecord.state;
   assertMainShapeRevisionSource(source);
 
+  const approvedSourceImages: Array<{ taskNumber: number; sourceVersion: number; bytes: Buffer }> = [];
+  for (let index = 0; index < 23; index++) {
+    const task = source.tasks[index];
+    const sourceVersion = task.sourceVersion!;
+    try {
+      const bytes = await getPrivateNailModeSourceImage(sourceRunId, index + 1, sourceVersion);
+      if (!Buffer.isBuffer(bytes) || bytes.byteLength === 0) throw new Error("The private object is empty.");
+      approvedSourceImages.push({ taskNumber: index + 1, sourceVersion, bytes });
+    } catch (error) {
+      const detail = error instanceof Error ? ` ${error.message}` : "";
+      throw new NailModeError(`The approved private source image for task ${index + 1} could not be verified; no revision fork was created.${detail}`, 503, source);
+    }
+  }
+
   const id = nanoid(18);
   const now = new Date().toISOString();
   const revisionPrompt = buildNailModeMainShapeRevisionPrompt(source.plan);
@@ -254,10 +268,8 @@ export async function forkNailModeMainShapeRevision(
     } : step),
   });
 
-  for (let index = 0; index < 23; index++) {
-    const task = source.tasks[index];
-    const bytes = await getPrivateNailModeSourceImage(sourceRunId, index + 1, task.sourceVersion!);
-    await putPrivateNailModeSourceImage(id, index + 1, bytes, task.sourceVersion!);
+  for (const sourceImage of approvedSourceImages) {
+    await putPrivateNailModeSourceImage(id, sourceImage.taskNumber, sourceImage.bytes, sourceImage.sourceVersion);
   }
   await putPrivateNailModeRevisionReference(id, referenceBytes, referenceMimeType);
   const latestSource = await loadRecord(sourceRunId);
