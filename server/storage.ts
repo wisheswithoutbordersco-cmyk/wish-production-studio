@@ -159,6 +159,78 @@ export async function storagePut(
   return { key, url: buildPublicUrl(supabaseUrl, key) };
 }
 
+export interface StorageObjectInfo {
+  name: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface StorageListOptions {
+  limit?: number;
+  offset?: number;
+  search?: string;
+  sortBy?: {
+    column: "name" | "created_at" | "updated_at";
+    order: "asc" | "desc";
+  };
+}
+
+export async function storageList(
+  prefix: string,
+  options: StorageListOptions = {},
+): Promise<StorageObjectInfo[]> {
+  const { supabaseUrl, supabaseKey } = getSupabaseConfig();
+  const limit = Math.max(1, Math.min(1000, Math.floor(options.limit ?? 100)));
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  const response = await fetch(
+    `${supabaseUrl}/storage/v1/object/list/${BUCKET_NAME}`,
+    {
+      method: "POST",
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        prefix: normalizeKey(prefix),
+        limit,
+        offset,
+        sortBy: options.sortBy ?? { column: "created_at", order: "desc" },
+        ...(options.search ? { search: options.search } : {}),
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => response.statusText);
+    throw new Error(
+      `Supabase storage list failed (${response.status}): ${detail}`,
+    );
+  }
+
+  const payload: unknown = await response.json();
+  if (!Array.isArray(payload)) {
+    throw new Error("Supabase storage list returned an invalid response.");
+  }
+
+  return payload.flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== "object" || !("name" in entry)) {
+      return [];
+    }
+    const object = entry as Record<string, unknown>;
+    if (typeof object.name !== "string") return [];
+    return [
+      {
+        name: object.name,
+        created_at:
+          typeof object.created_at === "string" ? object.created_at : null,
+        updated_at:
+          typeof object.updated_at === "string" ? object.updated_at : null,
+      },
+    ];
+  });
+}
+
 export async function storageGet(
   relKey: string,
 ): Promise<{ key: string; url: string }> {

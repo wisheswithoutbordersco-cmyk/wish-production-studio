@@ -23,6 +23,7 @@ import {
   enhanceUpscale, enhanceRestyle, enhanceReimagine,
 } from "./generators";
 import { storagePut } from "./storage";
+import { listRecentQuickCreateImages } from "./quickCreateHistory";
 import { BookModeStoreError } from "./bookModeStore";
 import {
   BookModeError,
@@ -280,6 +281,16 @@ generationRouter.post("/api/generate/batch-variant", async (req: Request, res: R
     res.json({ jobId, type: "batch" });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : "Failed to create job" });
+  }
+});
+
+generationRouter.get("/api/quick-create/recent", async (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    res.json({ creations: await listRecentQuickCreateImages() });
+  } catch (error) {
+    console.error("Quick Create stored history load failed:", error);
+    res.status(500).json({ error: "Could not load stored Quick Create images." });
   }
 });
 

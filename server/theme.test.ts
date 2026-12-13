@@ -94,9 +94,9 @@ describe("Quoratorium blue-violet glass theme", () => {
 
   it("keeps text, placeholders, and selected controls readable on glass surfaces", () => {
     for (const surface of ["background", "card", "muted", "popover"]) {
-      expect(contrast(token("foreground"), token(surface))).toBeGreaterThanOrEqual(
-        4.5
-      );
+      expect(
+        contrast(token("foreground"), token(surface))
+      ).toBeGreaterThanOrEqual(4.5);
       expect(
         contrast(token("muted-foreground"), token(surface))
       ).toBeGreaterThanOrEqual(4.5);
@@ -106,10 +106,9 @@ describe("Quoratorium blue-violet glass theme", () => {
     ).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("removes the old ember accents while preserving themed controls", () => {
+  it("uses the WWB accent while removing other old ember accents", () => {
     for (const legacy of [
       "#d86618",
-      "#e87a25",
       "#ffae67",
       "#b7470b",
       "rgba(216, 102, 24",
@@ -117,6 +116,9 @@ describe("Quoratorium blue-violet glass theme", () => {
     ]) {
       expect(css).not.toContain(legacy);
     }
+    expect(token("wwb-brand-accent")).toBe("#e87a25");
+    expect(css).toContain('.studio-tab[data-state="active"]');
+    expect(css).toContain(".wwb-generate-button");
     expect(css).toContain("var(--action-start), var(--action-end)");
     expect(css).toContain('[data-slot="slider-range"]');
     expect(css).toContain('[data-slot="progress-indicator"]');
@@ -134,7 +136,8 @@ describe("Quoratorium blue-violet glass theme", () => {
     expect(referenceStart).toBeGreaterThanOrEqual(0);
     expect(outputStyleStart).toBeGreaterThan(referenceStart);
     const themedControls =
-      quickCreate.slice(0, referenceStart) + quickCreate.slice(outputStyleStart);
+      quickCreate.slice(0, referenceStart) +
+      quickCreate.slice(outputStyleStart);
     expect(themedControls).not.toMatch(
       /bg-white|text-black|text-yellow-400|border-white/
     );

@@ -68,6 +68,10 @@ const TAB_CONFIG = [
   { id: "library", label: "Library", icon: Library },
 ];
 
+const VISIBLE_TAB_CONFIG = TAB_CONFIG.filter(tab =>
+  ["quick-create", "book-mode", "makeup-map", "nail-mode"].includes(tab.id)
+);
+
 export default function Home() {
   const [activeTab, setActiveTab] = useState("quick-create");
 
@@ -95,16 +99,18 @@ export default function Home() {
       {/* Main Content */}
       <main className="container py-7 lg:py-9">
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="studio-tabs mb-7 flex h-auto w-full flex-wrap gap-1 rounded-xl p-1.5">
-            {TAB_CONFIG.map(tab => (
+          <TabsList className="studio-tabs mb-7 grid h-auto w-full grid-cols-4 gap-2 rounded-xl p-2">
+            {VISIBLE_TAB_CONFIG.map(tab => (
               <TabsTrigger
                 key={tab.id}
                 value={tab.id}
                 aria-label={tab.label}
-                className="studio-tab flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs transition-all duration-200"
+                className="studio-tab flex min-h-[4.75rem] flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-center text-[11px] font-medium leading-tight transition-all duration-200 sm:min-h-20 sm:gap-1.5 sm:text-xs"
               >
-                <tab.icon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{tab.label}</span>
+                <tab.icon className="h-5 w-5 shrink-0" />
+                <span className="max-w-full whitespace-normal">
+                  {tab.label}
+                </span>
               </TabsTrigger>
             ))}
           </TabsList>

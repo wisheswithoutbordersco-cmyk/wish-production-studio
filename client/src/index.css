@@ -86,6 +86,9 @@
   --sidebar-border: rgba(177, 188, 214, 0.1);
   --sidebar-ring: #98a8ff;
   --brand-highlight: #c1c8ff;
+  --wwb-brand-accent: #e87a25;
+  --wwb-brand-accent-bright: #ffbd82;
+  --wwb-brand-accent-foreground: #1d0c00;
   --action-start: #4458d4;
   --action-end: #493caa;
   --action-hover-start: #4c61e0;
@@ -292,6 +295,20 @@
       0 0 22px rgba(123, 140, 255, 0.08);
   }
 
+  .studio-tab[data-state="active"] {
+    color: var(--wwb-brand-accent-bright) !important;
+    border-color: rgba(232, 122, 37, 0.48) !important;
+    background: linear-gradient(
+      145deg,
+      rgba(232, 122, 37, 0.2),
+      rgba(232, 122, 37, 0.075)
+    ) !important;
+    box-shadow:
+      0 8px 24px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 189, 130, 0.2),
+      0 0 22px rgba(232, 122, 37, 0.14);
+  }
+
   [data-slot="card"] {
     position: relative;
     overflow: hidden;
@@ -388,6 +405,30 @@
       0 0 38px rgba(123, 140, 255, 0.18);
   }
 
+  [data-slot="button"].wwb-generate-button {
+    border-color: rgba(255, 189, 130, 0.62) !important;
+    color: var(--wwb-brand-accent-foreground) !important;
+    background: linear-gradient(
+      135deg,
+      #f0a04f,
+      var(--wwb-brand-accent)
+    ) !important;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 232, 206, 0.48),
+      0 10px 32px rgba(0, 0, 0, 0.42),
+      0 0 28px rgba(232, 122, 37, 0.18);
+  }
+
+  [data-slot="button"].wwb-generate-button:not(:disabled):hover {
+    border-color: rgba(255, 205, 159, 0.78) !important;
+    color: var(--wwb-brand-accent-foreground) !important;
+    background: linear-gradient(135deg, #ffb96e, #f08a32) !important;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 240, 222, 0.58),
+      0 14px 38px rgba(0, 0, 0, 0.46),
+      0 0 34px rgba(232, 122, 37, 0.28);
+  }
+
   input,
   textarea,
   [data-slot="input"],
@@ -480,6 +521,12 @@
   label,
   [data-slot="label"] {
     color: var(--foreground);
+  }
+
+  label.quick-create-section-label {
+    font-size: 0.95rem;
+    font-weight: 600;
+    line-height: 1.35;
   }
 
   .studio-choice {
