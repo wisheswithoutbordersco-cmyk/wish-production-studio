@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import type { NailModeRunState } from "@shared/nailMode";
+import { NAIL_MODE_MAX_REFERENCE_BYTES, type NailModeRunRevision, type NailModeRunState } from "@shared/nailMode";
 import { getPrivateNailModePagePng, getPrivateNailModePdf, getPrivateNailModeSourceImage } from "./nailModePrivateStorage";
 import { NailModeStoreError } from "./nailModeStore";
 import {
@@ -7,6 +7,7 @@ import {
   createNailModePlan,
   createNailModeRun,
   finalizeNailModeRun,
+  forkNailModeMainShapeRevision,
   generateNailModeTaskAttempt,
   getLatestNailModeRun,
   getNailModeRun,
@@ -70,6 +71,30 @@ nailModeRouter.get("/api/nail-mode/runs/latest", async (_req: Request, res: Resp
 nailModeRouter.get("/api/nail-mode/runs/:id", async (req: Request, res: Response) => {
   try { res.json({ run: clientSafeRun(await getNailModeRun(req.params.id)) }); }
   catch (error) { sendError(res, error); }
+});
+nailModeRouter.post("/api/nail-mode/runs/:id/fork-main-shape", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const referenceBase64 = req.body?.referenceBase64;
+    const referenceMimeType = req.body?.referenceMimeType as NailModeRunRevision["referenceMimeType"] | undefined;
+    const maxBase64Length = Math.ceil(NAIL_MODE_MAX_REFERENCE_BYTES / 3) * 4;
+    if (!isSafeId(id)) { notFound(res); return; }
+    if (typeof referenceBase64 !== "string" || referenceBase64.length === 0 || referenceBase64.length > maxBase64Length || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(referenceBase64)) {
+      res.status(400).json({ error: "Choose a valid rose reference image no larger than 4 MB." });
+      return;
+    }
+    if (!["image/jpeg", "image/png", "image/webp"].includes(referenceMimeType ?? "")) {
+      res.status(400).json({ error: "The rose reference must be a JPEG, PNG, or WebP image." });
+      return;
+    }
+    const bytes = Buffer.from(referenceBase64, "base64");
+    if (bytes.byteLength > NAIL_MODE_MAX_REFERENCE_BYTES || bytes.toString("base64") !== referenceBase64) {
+      res.status(400).json({ error: "The rose reference image data is invalid or exceeds the 4 MB limit." });
+      return;
+    }
+    const result = await forkNailModeMainShapeRevision(id, bytes, referenceMimeType!);
+    res.status(201).json({ run: clientSafeRun(result.run), revisionEstimate: result.estimate });
+  } catch (error) { sendError(res, error); }
 });
 nailModeRouter.get("/api/nail-mode/runs/:id/source/:taskNumber", async (req: Request, res: Response) => {
   try {

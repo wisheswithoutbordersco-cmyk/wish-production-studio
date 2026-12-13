@@ -2,14 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Circle, Download, FileImage, Loader2, Pause, Play, Sparkles, Square, WandSparkles } from "lucide-react";
 import {
   NAIL_MODE_DESIGNS,
+  NAIL_MODE_MAX_REFERENCE_BYTES,
   NAIL_MODE_MAX_TASK_ATTEMPTS,
+  NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION,
   NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION,
   NAIL_MODE_STAGES,
   buildDefaultNailModePlan,
   estimateNailModeCost,
+  estimateNailModeMainShapeRevision,
   type NailModeCostEstimate,
   type NailModePlan,
   type NailModeRunState,
+  type NailModeSingleImageEstimate,
   type NailModeTaskState,
 } from "@shared/nailMode";
 import { Button } from "@/components/ui/button";
@@ -22,7 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 
 const DRAFT_KEY = "wish-production-studio.nail-mode.draft.v1";
 const RUN_KEY = "wish-production-studio.nail-mode.run-id.v1";
-type ApiEnvelope<T> = { plan?: NailModePlan; estimate?: NailModeCostEstimate; run?: T; error?: string };
+type ApiEnvelope<T> = { plan?: NailModePlan; estimate?: NailModeCostEstimate; revisionEstimate?: NailModeSingleImageEstimate; run?: T; error?: string };
 class NailModeApiError extends Error {
   constructor(message: string, readonly run?: NailModeRunState) { super(message); this.name = "NailModeApiError"; }
 }
@@ -35,6 +39,14 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 function jsonPost(value: unknown): RequestInit { return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) }; }
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...Array.from(bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length))));
+  }
+  return window.btoa(binary);
+}
 function usd(value: number): string { return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 5, maximumFractionDigits: 5 }).format(value); }
 function persist(key: string, value: string): void { try { window.localStorage.setItem(key, value); } catch { /* Supabase remains the saved run source. */ } }
 function taskStatus(task: NailModeTaskState): string {
@@ -65,6 +77,8 @@ export default function NailModeGenerator() {
   const [isApprovingTask, setIsApprovingTask] = useState(false);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
+  const [revisionReferenceFile, setRevisionReferenceFile] = useState<File | null>(null);
+  const [isForkingRevision, setIsForkingRevision] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [restored, setRestored] = useState(false);
@@ -161,6 +175,15 @@ export default function NailModeGenerator() {
     awaitingReview.sourceVersion === 1 && !awaitingReview.reviewApproved,
   );
   const spiderRetryOutputEstimate = estimateNailModeCost(1).estimatedRetryReserveUsd;
+  const revisionEstimate = estimateNailModeMainShapeRevision();
+  const canForkMainShapeRevision = Boolean(
+    run && !run.revision && run.status === "ready" && run.plan.productName === "Manor Nails No. 1" && run.plan.heroDesignId === "rose" &&
+    run.plan.steps[1]?.layerPrompt.toLowerCase().includes("antique ivory") && tasks.length === 26 &&
+    tasks.slice(0, 23).every(task => task.status === "complete" && task.reviewApproved && Boolean(task.sourceVersion) && Boolean(task.imageUrl)) &&
+    tasks[23]?.id === "step-main-shape" && tasks[23].status === "complete" && tasks[23].reviewApproved &&
+    tasks[24]?.id === "step-detail" && tasks[24].status === "complete" && tasks[24].reviewApproved &&
+    tasks[25]?.id === "step-top-coat" && tasks[25].status === "complete" && !tasks[25].reviewApproved && Boolean(tasks[25].sourceVersion),
+  );
 
   const generateNext = async () => {
     if (!run || !nextTask || activeRef.current || isGenerating || awaitingReview) return;
@@ -173,6 +196,32 @@ export default function NailModeGenerator() {
       if (requestError instanceof NailModeApiError && requestError.run) updateRun(requestError.run);
       setError(requestError instanceof Error ? requestError.message : "Image generation failed.");
     } finally { activeRef.current = false; setIsGenerating(false); }
+  };
+  const forkMainShapeRevision = async () => {
+    if (!run || !canForkMainShapeRevision || !revisionReferenceFile || activeRef.current || isForkingRevision || isGenerating) return;
+    if (revisionReferenceFile.size <= 0 || revisionReferenceFile.size > NAIL_MODE_MAX_REFERENCE_BYTES) {
+      setError(`Choose a non-empty rose reference image no larger than ${NAIL_MODE_MAX_REFERENCE_BYTES / (1024 * 1024)} MB.`);
+      return;
+    }
+    if (!["image/jpeg", "image/png", "image/webp"].includes(revisionReferenceFile.type)) {
+      setError("The rose reference must be a JPEG, PNG, or WebP image.");
+      return;
+    }
+    activeRef.current = true; setIsForkingRevision(true); setError(""); setMessage("Saving a private revision fork. This copies approved history through Base color and does not generate an image.");
+    try {
+      const referenceBase64 = await fileToBase64(revisionReferenceFile);
+      const result = await request<ApiEnvelope<NailModeRunState>>(
+        `/api/nail-mode/runs/${encodeURIComponent(run.id)}/fork-main-shape`,
+        jsonPost({ referenceBase64, referenceMimeType: revisionReferenceFile.type }),
+      );
+      if (!result.run) throw new Error("The Main shape revision fork was not saved.");
+      updateRun(result.run);
+      const estimate = result.revisionEstimate ?? revisionEstimate;
+      setMessage(`Private revision fork saved; the original run is unchanged. One Main shape image is estimated at ${usd(estimate.estimatedImageOutputCostUsd)} for image output. Reference-image and text-input token costs are excluded. No image has been generated.`);
+    } catch (requestError) {
+      if (requestError instanceof NailModeApiError && requestError.run) updateRun(requestError.run);
+      setError(requestError instanceof Error ? requestError.message : "Could not create the Main shape revision fork.");
+    } finally { activeRef.current = false; setIsForkingRevision(false); }
   };
   const retrySpiderLineArt = async () => {
     if (!run || !awaitingReview || !canRetrySpider || activeRef.current || isGenerating) return;
@@ -261,6 +310,17 @@ export default function NailModeGenerator() {
               <Progress value={progress} aria-label="Approved image progress" />
               <p className="text-xs text-muted-foreground">{approvedCount} of {run.generatedImageCount} images explicitly approved ({progress}%). Every approval is required before the next image or final assembly.</p>
               {restored && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">Saved Nail Mode run restored from private storage.</div>}
+              {canForkMainShapeRevision && <div className="space-y-3 rounded-xl border-2 border-primary/40 bg-primary/5 p-4">
+                <div><p className="font-semibold">Revise Main shape from the supplied rose reference</p><p className="mt-1 text-xs text-muted-foreground">This creates a separate private run, copies the approved history through antique-ivory Base color, and leaves the existing run and its later images unchanged. Detail and Top coat will be pending in the new run.</p></div>
+                <div className="rounded-lg border border-border/70 bg-background/70 p-3"><p className="text-sm font-semibold">Up-front estimate: {usd(revisionEstimate.estimatedImageOutputCostUsd)} for one Main shape image</p><p className="mt-1 text-xs text-muted-foreground">Approx. {revisionEstimate.outputTokensEstimate.toLocaleString()} image-output tokens. Reference-image and text-input token costs are excluded; this estimate includes no retry.</p></div>
+                <div className="space-y-2"><Label htmlFor="main-shape-rose-reference">Rose reference image</Label><Input id="main-shape-rose-reference" type="file" accept="image/jpeg,image/png,image/webp" onChange={event => { setRevisionReferenceFile(event.target.files?.[0] ?? null); setError(""); }} disabled={isForkingRevision || isGenerating} /><p className="text-xs text-muted-foreground">JPEG, PNG, or WebP · up to 4 MB. The selected image is kept in the private Nail Mode bucket and is never exposed as a public image URL.</p>{revisionReferenceFile && <p className="text-xs">Selected: {revisionReferenceFile.name} · {(revisionReferenceFile.size / 1024).toFixed(0)} KB</p>}</div>
+                <Button variant="outline" onClick={() => void forkMainShapeRevision()} disabled={!revisionReferenceFile || isForkingRevision || isGenerating || !canForkMainShapeRevision}>{isForkingRevision ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <WandSparkles className="mr-2 h-4 w-4" />}{isForkingRevision ? "Saving private fork…" : "Create fork (no image generated)"}</Button>
+              </div>}
+              {run.revision?.kind === "main-shape-rose-reference" && <div className="space-y-2 rounded-xl border-2 border-primary/40 bg-primary/5 p-4">
+                <p className="font-semibold">Main shape revision fork · one image at a time</p><p className="text-xs text-muted-foreground">Original run {run.revision.sourceRunId} remains unchanged. Only task 24, Main shape, is the next generation. Detail and Top coat remain ungenerated until the Main shape is reviewed and approved.</p>
+                <p className="text-sm font-medium">Up-front estimate: {usd(revisionEstimate.estimatedImageOutputCostUsd)} image-output cost; reference-image and text-input token costs are excluded. No retry is included.</p>
+                <div className="rounded-lg bg-background/70 p-3 text-xs whitespace-pre-wrap"><span className="font-semibold">Approved revision prompt: </span>{run.revision.prompt}</div>
+              </div>}
               {activePreview && (
                 <div className="space-y-3 rounded-xl border-2 border-primary/30 bg-primary/5 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{activePreview.status === "generating" && activePreview.id === "line-spider" ? "Spider simplification retry in progress" : activePreview.reviewApproved ? "Last approved image" : "Review this image before continuing"}</p><p className="text-sm">{activePreview.title}</p><p className="text-xs text-muted-foreground">{describeTask(activePreview.taskKind)} · {activePreview.attempts}/{NAIL_MODE_MAX_TASK_ATTEMPTS} attempts</p></div><a className="inline-flex items-center gap-1 text-xs text-primary underline" href={activePreview.imageUrl} target="_blank" rel="noreferrer"><FileImage className="h-3.5 w-3.5" />Open source image</a></div>

@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDefaultNailModePlan, NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION } from "../shared/nailMode";
+import sharp from "sharp";
+import { buildDefaultNailModePlan, NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION, NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION } from "../shared/nailMode";
 import type { NailModeRunState } from "../shared/nailMode";
 
 const db = vi.hoisted(() => ({
   record: null as any,
+  records: new Map<string, any>(),
   insert: vi.fn(),
   get: vi.fn(),
   latest: vi.fn(),
   update: vi.fn(),
 }));
-const storage = vi.hoisted(() => ({ getSource: vi.fn(), putSource: vi.fn(), putPage: vi.fn(), putPdf: vi.fn() }));
+const storage = vi.hoisted(() => ({ getSource: vi.fn(), putSource: vi.fn(), getRevisionReference: vi.fn(), putRevisionReference: vi.fn(), putPage: vi.fn(), putPdf: vi.fn() }));
 vi.mock("./nailModeStore", () => ({
   NailModeStoreError: class NailModeStoreError extends Error { statusCode = 503; },
   insertNailModeRunRecord: db.insert,
@@ -19,13 +21,15 @@ vi.mock("./nailModeStore", () => ({
 }));
 vi.mock("./nailModePrivateStorage", () => ({
   getPrivateNailModeSourceImage: storage.getSource,
+  getPrivateNailModeRevisionReference: storage.getRevisionReference,
   putPrivateNailModePagePng: storage.putPage,
   putPrivateNailModePdf: storage.putPdf,
+  putPrivateNailModeRevisionReference: storage.putRevisionReference,
   putPrivateNailModeSourceImage: storage.putSource,
 }));
 
 import { ENV } from "./_core/env";
-import { approveNailModeTask, createNailModeRun, generateNailModeTaskAttempt, retrySpiderLineArtTask } from "./generators/nailMode";
+import { approveNailModeTask, createNailModeRun, forkNailModeMainShapeRevision, generateNailModeTaskAttempt, retrySpiderLineArtTask } from "./generators/nailMode";
 
 const originalOpenAiKey = ENV.openaiApiKey;
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -66,6 +70,38 @@ function prepareSpiderReviewRetry(run: NailModeRunState, sourceVersion = 1): voi
     } : task),
   };
 }
+async function prepareMainShapeRevisionSource(): Promise<NailModeRunState> {
+  const defaults = buildDefaultNailModePlan();
+  const plan = {
+    ...defaults,
+    steps: defaults.steps.map((step, index) => index === 1 ? {
+      ...step,
+      layerPrompt: "Apply only the approved flat antique ivory base color over the nail. Do not add an icon or top-coat shine.",
+    } : index === 2 ? {
+      ...step,
+      instruction: "Place the oxblood rose in the center of the antique ivory nail.",
+    } : step),
+  };
+  const run = await createNailModeRun({ approved: true, plan });
+  const tasks = run.tasks.map((task, index) => {
+    const version = index === 22 ? 2 : 1;
+    return {
+      ...task,
+      status: "complete" as const,
+      reviewApproved: index !== 25,
+      attempts: 1,
+      sourceVersion: version,
+      imageUrl: `/api/nail-mode/runs/${run.id}/source/${index + 1}${version > 1 ? `?v=${version}` : ""}`,
+      usage: [{ model: "gpt-image-2.6-sunburst", imageInputTokens: 1, textInputTokens: 2, imageOutputTokens: 3, estimatedCostUsd: 0.00012, recordedAt: "2026-12-12T00:00:00.000Z" }],
+    };
+  });
+  const state: NailModeRunState = { ...run, status: "ready", tasks };
+  const record = db.records.get(run.id);
+  if (!record) throw new Error("Test source run record is missing.");
+  record.state = state;
+  db.record = record;
+  return state;
+}
 
 describe("Nail Mode run approval gates", () => {
   beforeEach(() => {
@@ -75,24 +111,31 @@ describe("Nail Mode run approval gates", () => {
     vi.stubGlobal("fetch", fetchMock);
     storage.getSource.mockReset().mockResolvedValue(Buffer.from("approved-reference-image"));
     storage.putSource.mockReset().mockResolvedValue(undefined);
+    storage.getRevisionReference.mockReset().mockResolvedValue(Buffer.from("private-rose-reference"));
+    storage.putRevisionReference.mockReset().mockResolvedValue(undefined);
     storage.putPage.mockReset().mockResolvedValue(undefined);
     storage.putPdf.mockReset().mockResolvedValue(undefined);
     db.record = null;
-    db.insert.mockImplementation(async (_id: string, state: any) => {
-      db.record = { state, activeTask: null, activeAt: null, activeToken: null, stopRequested: false };
+    db.records.clear();
+    db.insert.mockImplementation(async (id: string, state: any) => {
+      const record = { state, activeTask: null, activeAt: null, activeToken: null, stopRequested: false };
+      db.record = record;
+      db.records.set(id, record);
     });
-    db.get.mockImplementation(async () => db.record);
+    db.get.mockImplementation(async (id: string) => db.records.get(id) ?? null);
     db.latest.mockImplementation(async () => db.record);
     db.update.mockImplementation(async (_id: string, patch: any, filters: any = {}) => {
-      if (!db.record) return false;
-      if (filters.stopRequested !== undefined && db.record.stopRequested !== filters.stopRequested) return false;
-      if (filters.activeToken !== undefined && db.record.activeToken !== filters.activeToken) return false;
-      if (filters.leaseAvailableBefore && db.record.activeTask !== null && (!db.record.activeAt || db.record.activeAt >= filters.leaseAvailableBefore)) return false;
-      if (patch.state !== undefined) db.record.state = patch.state;
-      if (patch.activeTask !== undefined) db.record.activeTask = patch.activeTask;
-      if (patch.activeAt !== undefined) db.record.activeAt = patch.activeAt;
-      if (patch.activeToken !== undefined) db.record.activeToken = patch.activeToken;
-      if (patch.stopRequested !== undefined) db.record.stopRequested = patch.stopRequested;
+      const record = db.records.get(_id);
+      if (!record) return false;
+      if (filters.stopRequested !== undefined && record.stopRequested !== filters.stopRequested) return false;
+      if (filters.activeToken !== undefined && record.activeToken !== filters.activeToken) return false;
+      if (filters.leaseAvailableBefore && record.activeTask !== null && (!record.activeAt || record.activeAt >= filters.leaseAvailableBefore)) return false;
+      if (patch.state !== undefined) record.state = patch.state;
+      if (patch.activeTask !== undefined) record.activeTask = patch.activeTask;
+      if (patch.activeAt !== undefined) record.activeAt = patch.activeAt;
+      if (patch.activeToken !== undefined) record.activeToken = patch.activeToken;
+      if (patch.stopRequested !== undefined) record.stopRequested = patch.stopRequested;
+      db.record = record;
       return true;
     });
   });
@@ -213,6 +256,73 @@ describe("Nail Mode run approval gates", () => {
     expect(storage.getSource).toHaveBeenNthCalledWith(1, run.id, 23, 2);
     expect(storage.getSource).toHaveBeenNthCalledWith(2, run.id, 2, 2);
     expect(completed.tasks[23].status).toBe("complete");
+  });
+
+  it("forks the rose revision through approved Base color, keeps later tasks pending, and uses the private supplied reference for task 24 only", async () => {
+    const source = await prepareMainShapeRevisionSource();
+    const originalSnapshot = JSON.parse(JSON.stringify(source));
+    const referenceBytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 132, g: 18, b: 40 } } }).jpeg().toBuffer();
+
+    const { run: fork, estimate } = await forkNailModeMainShapeRevision(source.id, referenceBytes, "image/jpeg");
+
+    expect(fork.id).not.toBe(source.id);
+    expect(fork.revision).toMatchObject({ kind: "main-shape-rose-reference", sourceRunId: source.id, referenceMimeType: "image/jpeg" });
+    expect(fork.tasks.slice(0, 23).every(task => task.status === "complete" && task.reviewApproved)).toBe(true);
+    expect(fork.tasks[22]).toMatchObject({ id: "step-base-color", sourceVersion: 2, reviewApproved: true });
+    expect(fork.tasks.slice(23)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "step-main-shape", status: "pending", attempts: 0, reviewApproved: false, sourceVersion: undefined, usage: [] }),
+      expect.objectContaining({ id: "step-detail", status: "pending", attempts: 0, reviewApproved: false, sourceVersion: undefined, usage: [] }),
+      expect.objectContaining({ id: "step-top-coat", status: "pending", attempts: 0, reviewApproved: false, sourceVersion: undefined, usage: [] }),
+    ]));
+    expect(fork.plan.steps[2].instruction).toBe("Place the reference-matched rose in the center of the antique-ivory nail.");
+    expect(fork.plan.steps[2].layerPrompt).toBe(NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION);
+    expect(estimate).toMatchObject({ imageActions: 1, estimatedImageOutputCostUsd: 0.04707, estimateScope: expect.stringContaining("no retry") });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+    expect(storage.getSource).toHaveBeenCalledTimes(23);
+    expect(storage.getSource).toHaveBeenCalledWith(source.id, 23, 2);
+    expect(storage.putSource).toHaveBeenCalledWith(fork.id, 23, expect.any(Buffer), 2);
+    expect(storage.putRevisionReference).toHaveBeenCalledWith(fork.id, referenceBytes, "image/jpeg");
+    expect(JSON.parse(JSON.stringify(db.records.get(source.id)?.state))).toEqual(originalSnapshot);
+
+    queueImageResponse();
+    const generated = await generateNailModeTaskAttempt(fork.id, 24);
+    expect(storage.getSource).toHaveBeenLastCalledWith(fork.id, 23, 2);
+    expect(storage.getRevisionReference).toHaveBeenCalledWith(fork.id, "image/jpeg");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const form = fetchMock.mock.calls[0][1].body as FormData;
+    expect(form.get("prompt")).toContain("approved antique-ivory base-color nail");
+    expect(form.get("prompt")).toContain("red/oxblood rose");
+    expect(form.get("prompt")).toContain("deep-plum accents");
+    expect(form.get("prompt")).toContain("no marks elsewhere on the nail or background");
+    expect(form.get("prompt")).toContain("Do not add a top coat, gloss, shine");
+    const images = form.getAll("image[]") as File[];
+    expect(images).toHaveLength(2);
+    expect(images.map(image => image.name)).toEqual(["previous-nail-step.png", "supplied-rose-visual-reference"]);
+    expect(generated.tasks[23]).toMatchObject({ status: "complete", attempts: 1, reviewApproved: false, sourceVersion: 1 });
+    expect(generated.tasks[24].status).toBe("pending");
+    expect(generated.tasks[25].status).toBe("pending");
+  });
+
+  it("rejects unreadable references before locking or changing the source run", async () => {
+    const source = await prepareMainShapeRevisionSource();
+    await expect(forkNailModeMainShapeRevision(source.id, Buffer.from("not an image"), "image/jpeg")).rejects.toThrow(/not a readable image/);
+    expect(db.update).not.toHaveBeenCalled();
+    expect(db.insert).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a failed Main shape revision without new authorization", async () => {
+    const source = await prepareMainShapeRevisionSource();
+    const referenceBytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: "#7a1028" } }).jpeg().toBuffer();
+    const { run: fork } = await forkNailModeMainShapeRevision(source.id, referenceBytes, "image/jpeg");
+    fetchMock.mockResolvedValueOnce(new Response("temporary image error", { status: 500 }));
+
+    await expect(generateNailModeTaskAttempt(fork.id, 24)).rejects.toThrow(/failed after its only authorized image attempt/);
+    await expect(generateNailModeTaskAttempt(fork.id, 24)).rejects.toThrow(/failed after its only authorized image attempt/);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(db.records.get(fork.id)?.state).toMatchObject({ status: "failed", tasks: expect.arrayContaining([expect.objectContaining({ id: "step-main-shape", attempts: 1, status: "failed" })]) });
   });
 
   it("records returned image usage even when saving the generated image privately fails", async () => {

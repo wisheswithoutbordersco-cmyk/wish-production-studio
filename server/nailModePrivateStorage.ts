@@ -79,6 +79,11 @@ function pagePath(id: string, pageNumber: number): string {
   return `products/nail-mode/${id}/pages/page-${String(pageNumber).padStart(2, "0")}.png`;
 }
 function pdfPath(id: string): string { validRunId(id); return `products/nail-mode/${id}/export.pdf`; }
+function revisionReferencePath(id: string, mimeType: "image/jpeg" | "image/png" | "image/webp"): string {
+  validRunId(id);
+  const extension = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/png" ? "png" : "webp";
+  return `products/nail-mode/${id}/reference/main-shape-rose.${extension}`;
+}
 async function put(path: string, bytes: Buffer, mimeType: string, label: string): Promise<void> {
   const { baseUrl, key } = config();
   await ensureBucket();
@@ -97,6 +102,12 @@ export async function putPrivateNailModeSourceImage(id: string, taskNumber: numb
 }
 export async function getPrivateNailModeSourceImage(id: string, taskNumber: number, sourceVersion = 1): Promise<Buffer> {
   return get(sourcePath(id, taskNumber, sourceVersion), "Nail Mode source image");
+}
+export async function putPrivateNailModeRevisionReference(id: string, bytes: Buffer, mimeType: "image/jpeg" | "image/png" | "image/webp"): Promise<void> {
+  await put(revisionReferencePath(id, mimeType), bytes, mimeType, "Nail Mode revision reference");
+}
+export async function getPrivateNailModeRevisionReference(id: string, mimeType: "image/jpeg" | "image/png" | "image/webp"): Promise<Buffer> {
+  return get(revisionReferencePath(id, mimeType), "Nail Mode revision reference");
 }
 export async function putPrivateNailModePagePng(id: string, pageNumber: number, bytes: Buffer): Promise<void> {
   await put(pagePath(id, pageNumber), bytes, "image/png", "Nail Mode page PNG");

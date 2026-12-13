@@ -8,6 +8,8 @@ import {
   NAIL_MODE_GENERATED_IMAGE_COUNT,
   NAIL_MODE_IMAGE_TIMEOUT_MS,
   NAIL_MODE_MAX_TASK_ATTEMPTS,
+  NAIL_MODE_MAX_REFERENCE_BYTES,
+  NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION,
   NAIL_MODE_PAGE_SIZE_PRESET,
   NAIL_MODE_PDF_MAX_BYTES,
   NAIL_MODE_PRINT_HEIGHT,
@@ -21,14 +23,18 @@ import {
   buildNailModeColorDesignPrompt,
   buildNailModeCoverPrompt,
   buildNailModeLineArtPrompt,
+  buildNailModeMainShapeRevisionPrompt,
   buildNailModeStepPrompt,
   estimateNailModeCost,
+  estimateNailModeMainShapeRevision,
   validateNailModePlan,
   type NailModeCostEstimate,
   type NailModePlan,
   type NailModeRunState,
   type NailModeTaskKind,
   type NailModeTaskState,
+  type NailModeRunRevision,
+  type NailModeSingleImageEstimate,
   type NailModeUsageRecord,
 } from "@shared/nailMode";
 import { ENV } from "../_core/env";
@@ -42,8 +48,10 @@ import {
 } from "../nailModeStore";
 import {
   getPrivateNailModeSourceImage,
+  getPrivateNailModeRevisionReference,
   putPrivateNailModePagePng,
   putPrivateNailModePdf,
+  putPrivateNailModeRevisionReference,
   putPrivateNailModeSourceImage,
 } from "../nailModePrivateStorage";
 
@@ -172,6 +180,125 @@ export async function createNailModeRun(input: unknown): Promise<NailModeRunStat
 export async function getNailModeRun(id: string): Promise<NailModeRunState> { return (await loadRecord(id)).state; }
 export async function getLatestNailModeRun(): Promise<NailModeRunState | null> { return (await getLatestNailModeRunRecord())?.state ?? null; }
 
+type MainShapeRevisionMimeType = NailModeRunRevision["referenceMimeType"];
+async function validateMainShapeRevisionReference(bytes: Buffer, mimeType: MainShapeRevisionMimeType): Promise<void> {
+  if (!Buffer.isBuffer(bytes) || bytes.byteLength === 0 || bytes.byteLength > NAIL_MODE_MAX_REFERENCE_BYTES) {
+    throw new NailModeError(`Choose a non-empty rose reference image no larger than ${NAIL_MODE_MAX_REFERENCE_BYTES / (1024 * 1024)} MB.`);
+  }
+  const expectedFormat = mimeType === "image/jpeg" ? "jpeg" : mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : null;
+  if (!expectedFormat) throw new NailModeError("The rose reference must be a JPEG, PNG, or WebP image.");
+  let format: string | undefined;
+  let width: number | undefined;
+  let height: number | undefined;
+  try {
+    const metadata = await sharp(bytes, { failOn: "error" }).metadata();
+    format = metadata.format;
+    width = metadata.width;
+    height = metadata.height;
+  }
+  catch { throw new NailModeError("The supplied rose reference is not a readable image."); }
+  if (format !== expectedFormat || !width || !height) {
+    throw new NailModeError("The rose reference content does not match its declared image type.");
+  }
+}
+
+function assertMainShapeRevisionSource(state: NailModeRunState): void {
+  if (state.plan.productName !== "Manor Nails No. 1" || state.plan.heroDesignId !== "rose" || state.tasks.length !== 26) {
+    throw new NailModeError("This revision path is limited to the Manor Nails No. 1 Gothic rose run.", 409, state);
+  }
+  if (!state.plan.steps[1]?.layerPrompt.toLowerCase().includes("antique ivory")) {
+    throw new NailModeError("The saved Base color plan does not confirm the approved antique-ivory nail.", 409, state);
+  }
+  const expectedIds = ["step-base-color", "step-main-shape", "step-detail", "step-top-coat"];
+  for (let offset = 0; offset < expectedIds.length; offset++) {
+    const task = state.tasks[22 + offset];
+    if (task?.id !== expectedIds[offset]) throw new NailModeError("The saved run no longer matches the approved Main shape sequence.", 409, state);
+  }
+  for (let index = 0; index < 23; index++) {
+    const task = state.tasks[index];
+    if (!task || task.status !== "complete" || !task.reviewApproved || !task.sourceVersion || task.imageUrl !== sourceUrl(state.id, index + 1, task.sourceVersion)) {
+      throw new NailModeError("Approve and save every image through the antique-ivory Base color before creating this revision.", 409, state);
+    }
+  }
+  if ([23, 24].some(index => state.tasks[index].status !== "complete" || !state.tasks[index].reviewApproved || !state.tasks[index].sourceVersion)) {
+    throw new NailModeError("The original Main shape and Detail must remain approved in the source run before forking.", 409, state);
+  }
+  const topCoat = state.tasks[25];
+  if (topCoat.status !== "complete" || topCoat.reviewApproved || !topCoat.sourceVersion) {
+    throw new NailModeError("The revision fork is available only while the existing Top coat is saved and awaiting review.", 409, state);
+  }
+}
+
+export async function forkNailModeMainShapeRevision(
+  sourceRunId: string,
+  referenceBytes: Buffer,
+  referenceMimeType: MainShapeRevisionMimeType,
+): Promise<{ run: NailModeRunState; estimate: NailModeSingleImageEstimate }> {
+  await validateMainShapeRevisionReference(referenceBytes, referenceMimeType);
+  const sourceRecord = await loadRecord(sourceRunId);
+  if (sourceRecord.activeTask !== null || sourceRecord.activeAt !== null || sourceRecord.activeToken !== null || sourceRecord.stopRequested || sourceRecord.state.status !== "ready") {
+    throw new NailModeError("The source run must be ready and inactive before it can be forked.", 409, sourceRecord.state);
+  }
+  const source = sourceRecord.state;
+  assertMainShapeRevisionSource(source);
+
+  const id = nanoid(18);
+  const now = new Date().toISOString();
+  const revisionPrompt = buildNailModeMainShapeRevisionPrompt(source.plan);
+  const plan = validateNailModePlan({
+    ...source.plan,
+    steps: source.plan.steps.map((step, index) => index === 2 ? {
+      ...step,
+      instruction: "Place the reference-matched rose in the center of the antique-ivory nail.",
+      layerPrompt: NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION,
+    } : step),
+  });
+
+  for (let index = 0; index < 23; index++) {
+    const task = source.tasks[index];
+    const bytes = await getPrivateNailModeSourceImage(sourceRunId, index + 1, task.sourceVersion!);
+    await putPrivateNailModeSourceImage(id, index + 1, bytes, task.sourceVersion!);
+  }
+  await putPrivateNailModeRevisionReference(id, referenceBytes, referenceMimeType);
+  const latestSource = await loadRecord(sourceRunId);
+  if (latestSource.activeTask !== null || latestSource.activeAt !== null || latestSource.activeToken !== null || latestSource.stopRequested || latestSource.state.status !== "ready" || JSON.stringify(latestSource.state) !== JSON.stringify(source)) {
+    throw new NailModeError("The source run changed while the revision copy was being prepared; no new run was saved.", 409, latestSource.state);
+  }
+
+  const tasks = source.tasks.map((task, index): NailModeTaskState => index < 23 ? {
+    ...task,
+    imageUrl: sourceUrl(id, index + 1, task.sourceVersion!),
+    error: undefined,
+  } : {
+    ...task,
+    attempts: 0,
+    status: "pending",
+    reviewApproved: false,
+    imageUrl: undefined,
+    sourceVersion: undefined,
+    error: undefined,
+    usage: [],
+  });
+  const revision: NailModeRunRevision = { kind: "main-shape-rose-reference", sourceRunId, referenceMimeType, prompt: revisionPrompt, createdAt: now };
+  const fork: NailModeRunState = {
+    ...source,
+    id,
+    plan,
+    revision,
+    status: "ready",
+    tasks,
+    pageAssets: [],
+    pdfUrl: null,
+    filename: `${safeProductSlug(plan.productName)}-${id}.pdf`,
+    approvedAt: now,
+    createdAt: now,
+    updatedAt: now,
+    errorMessage: null,
+  };
+  await insertNailModeRunRecord(id, fork);
+  return { run: fork, estimate: estimateNailModeMainShapeRevision() };
+}
+
 async function acquireLease(id: string, taskNumber: number): Promise<string> {
   const token = randomUUID();
   await updateNailModeRunRecord(id, { activeTask: taskNumber, activeAt: new Date(), activeToken: token }, { leaseAvailableBefore: new Date(Date.now() - RUN_LEASE_TTL_MS) });
@@ -224,6 +351,14 @@ async function imageInputsForTask(state: NailModeRunState, taskIndex: number, si
   const previousBytes = await getPrivateNailModeSourceImage(state.id, previousTaskIndex + 1, previousTask.sourceVersion);
   const images: ImageInput[] = [{ bytes: previousBytes, mimeType: "image/png", filename: "previous-nail-step.png" }];
   if (stepIndex === 2) {
+    if (state.revision?.kind === "main-shape-rose-reference") {
+      if (task.id !== "step-main-shape" || taskIndex !== 23 || previousTask.id !== "step-base-color") {
+        throw new NailModeError("The rose-reference revision can only generate Main shape task 24 from the approved Base color.", 409, state);
+      }
+      const roseReference = await getPrivateNailModeRevisionReference(state.id, state.revision.referenceMimeType);
+      images.push({ bytes: roseReference, mimeType: state.revision.referenceMimeType, filename: "supplied-rose-visual-reference" });
+      return { prompt: state.revision.prompt, images, size: NAIL_MODE_API_IMAGE_SIZE };
+    }
     const heroIndex = state.plan.designs.findIndex(design => design.id === state.plan.heroDesignId);
     const heroTaskIndex = 1 + heroIndex;
     const heroTask = state.tasks[heroTaskIndex];
@@ -267,8 +402,10 @@ async function runNailModeTaskAttempt(id: string, taskNumber: number, mode: "nex
     let record = await loadRecord(id);
     let state = record.state;
     const task = assertTaskNumber(state, taskNumber);
+    const singleAttemptRevision = state.revision?.kind === "main-shape-rose-reference" && task.id === "step-main-shape" && taskNumber === 24;
+    const maxAttempts = singleAttemptRevision ? 1 : NAIL_MODE_MAX_TASK_ATTEMPTS;
     if (record.stopRequested || state.status === "stopped") throw new NailModeError("The run is stopped. Resume it before generating another image.", 409, state);
-    if (state.status === "failed" || task.status === "failed" || task.attempts >= NAIL_MODE_MAX_TASK_ATTEMPTS) throw new NailModeError(state.errorMessage || `This image has used its one retry. No later images will be generated.`, 409, state);
+    if (state.status === "failed" || task.status === "failed" || task.attempts >= maxAttempts) throw new NailModeError(state.errorMessage || (singleAttemptRevision ? "This Main shape revision has used its one authorized image attempt." : "This image has used its one retry. No later images will be generated."), 409, state);
     if (isSpiderReviewRetry) assertSpiderReviewRetryAllowed(state, taskNumber, task);
     else if (task.status === "complete") throw new NailModeError("This image is already complete. Review and approve it before continuing.", 409, state);
     const nextIndex = state.tasks.findIndex(candidate => candidate.status !== "complete");
@@ -311,12 +448,13 @@ async function runNailModeTaskAttempt(id: string, taskNumber: number, mode: "nex
       const latestRecord = await loadRecord(id);
       const latest = latestRecord.state;
       const currentTask = latest.tasks[taskNumber - 1] ?? task;
-      const canRetry = currentTask.attempts < NAIL_MODE_MAX_TASK_ATTEMPTS;
+      const canRetry = !singleAttemptRevision && currentTask.attempts < NAIL_MODE_MAX_TASK_ATTEMPTS;
       const message = error instanceof Error ? error.message : "Image generation failed.";
+      const failureLimit = singleAttemptRevision ? "after its only authorized image attempt" : "after its one retry";
       const failed: NailModeRunState = {
         ...latest,
         status: latestRecord.stopRequested ? "stopped" : isSpiderReviewRetry ? "ready" : canRetry ? "ready" : "failed",
-        errorMessage: isSpiderReviewRetry || canRetry ? null : `Generation ${taskNumber} failed after its one retry. No later images were generated.`,
+        errorMessage: isSpiderReviewRetry || canRetry ? null : `Generation ${taskNumber} failed ${failureLimit}. No later images were generated.`,
         tasks: latest.tasks.map(candidate => candidate.id === task.id ? {
           ...candidate,
           status: isSpiderReviewRetry ? "complete" : canRetry ? "pending" : "failed",
@@ -370,8 +508,9 @@ export async function resumeNailModeRun(id: string): Promise<NailModeRunState> {
   let state = record.state;
   const interrupted = state.tasks.find(task => task.status === "generating");
   if (interrupted) {
-    const hasRetry = interrupted.attempts < NAIL_MODE_MAX_TASK_ATTEMPTS;
-    const message = hasRetry ? `Generation ${interrupted.title} was interrupted; one retry remains.` : `Generation ${interrupted.title} was interrupted on its final attempt. No later images were generated.`;
+    const singleAttemptRevision = state.revision?.kind === "main-shape-rose-reference" && interrupted.id === "step-main-shape";
+    const hasRetry = !singleAttemptRevision && interrupted.attempts < NAIL_MODE_MAX_TASK_ATTEMPTS;
+    const message = hasRetry ? `Generation ${interrupted.title} was interrupted; one retry remains.` : singleAttemptRevision ? `Generation ${interrupted.title} was interrupted on its only authorized attempt. No later images were generated.` : `Generation ${interrupted.title} was interrupted on its final attempt. No later images were generated.`;
     state = {
       ...state,
       status: hasRetry ? "ready" : "failed",

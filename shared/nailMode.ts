@@ -3,6 +3,7 @@ export const NAIL_MODE_STEP_COUNT = 5;
 export const NAIL_MODE_MAX_TASK_ATTEMPTS = 2;
 export const NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION = "Remove decorative scrollwork from the spider’s body; keep a bold, recognizable spider outline with eight short, thick legs, clear at 12 mm.";
 export const NAIL_MODE_MAX_REFERENCE_BYTES = 4 * 1024 * 1024;
+export const NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION = "Match the supplied rose reference: add one centered red/oxblood rose with plum accents and ivory highlights inside the flower and leaves; preserve the antique-ivory base, add no marks outside the rose, and no top-coat gloss.";
 export const NAIL_MODE_IMAGE_TIMEOUT_MS = 180_000;
 export const NAIL_MODE_PDF_MAX_BYTES = 20 * 1024 * 1024;
 export const NAIL_MODE_IMAGE_OUTPUT_PRICE_USD_PER_MILLION_TOKENS = 30;
@@ -104,6 +105,12 @@ export interface NailModeCostEstimate {
   maximumEstimatedImageOutputCostUsd: number;
   estimateScope: string;
 }
+export interface NailModeSingleImageEstimate {
+  imageActions: 1;
+  outputTokensEstimate: number;
+  estimatedImageOutputCostUsd: number;
+  estimateScope: string;
+}
 export interface NailModeUsageRecord {
   model: string;
   imageInputTokens: number;
@@ -127,6 +134,13 @@ export interface NailModeTaskState {
   error?: string;
   usage: NailModeUsageRecord[];
 }
+export interface NailModeRunRevision {
+  kind: "main-shape-rose-reference";
+  sourceRunId: string;
+  referenceMimeType: "image/jpeg" | "image/png" | "image/webp";
+  prompt: string;
+  createdAt: string;
+}
 export interface NailModePageAsset {
   pageNumber: number;
   title: string;
@@ -141,6 +155,7 @@ export interface NailModeRunState {
   productPageCount: number;
   generatedImageCount: number;
   tasks: NailModeTaskState[];
+  revision?: NailModeRunRevision;
   pageAssets: NailModePageAsset[];
   pdfUrl: string | null;
   filename: string;
@@ -245,6 +260,16 @@ export function estimateNailModeCost(images = NAIL_MODE_GENERATED_IMAGE_COUNT): 
   };
 }
 
+export function estimateNailModeMainShapeRevision(): NailModeSingleImageEstimate {
+  const estimate = estimateNailModeCost(1);
+  return {
+    imageActions: 1,
+    outputTokensEstimate: estimate.firstAttemptOutputTokensPerImage,
+    estimatedImageOutputCostUsd: estimate.estimatedImageOutputCostUsd,
+    estimateScope: "Approximate image-output-token estimate for exactly one Main shape revision. Reference-image and text-input token costs are excluded; no retry is included.",
+  };
+}
+
 export function buildNailModeCoverPrompt(plan: NailModePlan): string {
   const designs = plan.designs.map(design => `${design.name} (${design.prompt})`).join("; ");
   return `Create a polished gothic beauty-editorial cover photograph for the printable nail-art kit “${plan.productName}”. Show a tasteful adult hand with exactly five fingers and five short natural nail beds, wearing a finished manicure inspired by these ten motifs: ${designs}. A hand cannot display all ten motifs at once; show a coherent selection on the visible nails. Theme lock: ${plan.styleLock} Overall concept: ${plan.lookDescription}. Elegant manor-inspired dark styling, realistic anatomy, clear nail surfaces, restrained pale stone backdrop. No text, letters, numbers, logos, product brands, watermarks, extra fingers, or scenes inside the nail motifs.`;
@@ -279,6 +304,10 @@ export function buildNailModeStepPrompt(plan: NailModePlan, stepIndex: number): 
       ? "Use the first supplied image as the exact previous nail state and the second supplied image as the matching approved hero motif; place only that motif."
       : "Use the supplied image as the exact previous nail state; preserve its shape, base color, motif, and existing details. Change only the current step.";
   return `Create one clear printable tutorial illustration of a single fingernail in the “${plan.productName}” kit. STYLE LOCK: ${NAIL_MODE_STYLE_LOCK} HERO MOTIF: ${plan.designs.find(design => design.id === plan.heroDesignId)?.name ?? "approved motif"}. ${referenceInstruction} CURRENT STEP ONLY — ${step.title}: ${step.layerPrompt} ${hardExclusions} The full kit concept is: ${plan.lookDescription}. Do not jump ahead or infer later layers from the overall concept. Keep one nail, same camera angle and framing, plain white background, no hands, text, labels, numbering, logos, or watermark.`;
+}
+
+export function buildNailModeMainShapeRevisionPrompt(plan: NailModePlan): string {
+  return `Edit the first supplied image, the approved antique-ivory base-color nail. Preserve its exact nail shape, proportions, camera angle, framing, plain background, and flat antique-ivory base. Use the second supplied image only as a visual reference for the rose's shape and color placement. Add exactly one simple, centered rose icon to this single nail: a bold red/oxblood rose with restrained deep-plum accents and antique-ivory highlights inside the flower and leaves. Keep every added mark fully inside the rose design; put no marks elsewhere on the nail or background. Keep the composition simple and readable at 12 mm. Add no other motif. Do not add a top coat, gloss, shine, reflections, texture, lettering, labels, logos, or watermark. Do not change the base color. Product: ${plan.productName}. Style: ${NAIL_MODE_STYLE_LOCK}`;
 }
 
 function normalizeText(value: unknown, label: string, maximum: number): string {
