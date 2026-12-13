@@ -12,11 +12,15 @@ import {
   getNailModeRun,
   NailModeError,
   resumeNailModeRun,
+  retrySpiderLineArtTask,
   stopNailModeRun,
 } from "./generators/nailMode";
 
 export const nailModeRouter = Router();
-function sourceUrl(runId: string, taskNumber: number): string { return `/api/nail-mode/runs/${encodeURIComponent(runId)}/source/${taskNumber}`; }
+function sourceUrl(runId: string, taskNumber: number, sourceVersion = 1): string {
+  const path = `/api/nail-mode/runs/${encodeURIComponent(runId)}/source/${taskNumber}`;
+  return sourceVersion > 1 ? `${path}?v=${sourceVersion}` : path;
+}
 function pageUrl(runId: string, pageNumber: number): string { return `/api/nail-mode/runs/${encodeURIComponent(runId)}/pages/${pageNumber}`; }
 function pdfUrl(runId: string): string { return `/api/nail-mode/runs/${encodeURIComponent(runId)}/pdf`; }
 function clientSafeRun(state: NailModeRunState): NailModeRunState {
@@ -24,7 +28,7 @@ function clientSafeRun(state: NailModeRunState): NailModeRunState {
     ...state,
     tasks: state.tasks.map((task, index) => ({
       ...task,
-      imageUrl: task.imageUrl === sourceUrl(state.id, index + 1) ? task.imageUrl : undefined,
+      imageUrl: task.imageUrl === sourceUrl(state.id, index + 1, task.sourceVersion ?? 1) ? task.imageUrl : undefined,
     })),
     pageAssets: state.pageAssets.filter(asset => asset.pngUrl === pageUrl(state.id, asset.pageNumber)),
     pdfUrl: state.pdfUrl === pdfUrl(state.id) ? state.pdfUrl : null,
@@ -75,8 +79,8 @@ nailModeRouter.get("/api/nail-mode/runs/:id/source/:taskNumber", async (req: Req
     const taskNumber = Number(raw);
     const run = await getNailModeRun(id);
     const task = Number.isSafeInteger(taskNumber) ? run.tasks[taskNumber - 1] : undefined;
-    if (run.id !== id || !task || task.status !== "complete" || task.imageUrl !== sourceUrl(id, taskNumber)) { notFound(res); return; }
-    const bytes = await getPrivateNailModeSourceImage(id, taskNumber, task.sourceVersion ?? 1);
+    if (run.id !== id || !task || !task.sourceVersion || (task.status !== "complete" && task.status !== "generating") || task.imageUrl !== sourceUrl(id, taskNumber, task.sourceVersion)) { notFound(res); return; }
+    const bytes = await getPrivateNailModeSourceImage(id, taskNumber, task.sourceVersion);
     sendAsset(res, bytes, "image/png", `${id}-source-${String(taskNumber).padStart(2, "0")}.png`);
   } catch (error) { sendError(res, error); }
 });
@@ -115,6 +119,16 @@ nailModeRouter.post("/api/nail-mode/runs/:id/tasks/:taskNumber/attempt", async (
     const taskNumber = Number(raw);
     if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(taskNumber)) { res.status(400).json({ error: "The Nail Mode task number is invalid." }); return; }
     res.json({ run: clientSafeRun(await generateNailModeTaskAttempt(req.params.id, taskNumber)) });
+  } catch (error) { sendError(res, error); }
+});
+nailModeRouter.post("/api/nail-mode/runs/:id/tasks/:taskNumber/retry-spider", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    if (!isSafeId(id) || req.params.taskNumber !== "18") {
+      res.status(400).json({ error: "The Spider simplification retry is only available for task 18." });
+      return;
+    }
+    res.json({ run: clientSafeRun(await retrySpiderLineArtTask(id, 18)) });
   } catch (error) { sendError(res, error); }
 });
 nailModeRouter.post("/api/nail-mode/runs/:id/tasks/:taskNumber/approve", async (req: Request, res: Response) => {

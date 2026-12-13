@@ -1,6 +1,7 @@
 export const NAIL_MODE_DESIGN_COUNT = 10;
 export const NAIL_MODE_STEP_COUNT = 5;
 export const NAIL_MODE_MAX_TASK_ATTEMPTS = 2;
+export const NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION = "Remove decorative scrollwork from the spider’s body; keep a bold, recognizable spider outline with eight short, thick legs, clear at 12 mm.";
 export const NAIL_MODE_MAX_REFERENCE_BYTES = 4 * 1024 * 1024;
 export const NAIL_MODE_IMAGE_TIMEOUT_MS = 180_000;
 export const NAIL_MODE_PDF_MAX_BYTES = 20 * 1024 * 1024;
@@ -255,9 +256,13 @@ export function buildNailModeColorDesignPrompt(plan: NailModePlan, designIndex: 
   return `Create one isolated printable nail decal icon for the “${plan.productName}” gothic set. This item only: ${design.prompt}. NAME: ${design.name}. STYLE LOCK: ${plan.styleLock} Use the shared palette and matching bold black outline weight. Center a single motif on a clean pure-white square background with generous white margin. Flat, crisp, simple shapes only; no nail/finger, no second icon, no surrounding scene, no gradients, no tiny marks, no texture, no shadow, no text, letters, number, logo, watermark, or border. Must remain instantly readable when reduced to 12 mm wide.`;
 }
 
-export function buildNailModeLineArtPrompt(plan: NailModePlan, designIndex: number): string {
+export function buildNailModeLineArtPrompt(plan: NailModePlan, designIndex: number, simplifySpiderBody = false): string {
   const design = plan.designs[designIndex];
   if (!design) throw new Error("Nail motif index is outside the approved plan.");
+  if (simplifySpiderBody && design.id !== "spider") throw new Error("The scrollwork simplification prompt is only available for the Spider motif.");
+  if (simplifySpiderBody) {
+    return `Transform the supplied matching full-color Spider source image into a line-art coloring decal for “${plan.productName}”. Keep the same centered, recognizable spider outline, scale, angle, proportions, and eight short, thick legs. ${NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION} Remove only the decorative scrollwork from the body, replacing it with a simple rounded body; this requested simplification overrides preserving that decorative detail. Convert the design to clean, bold black outlines on pure white. Remove all color fills and gray shading, leaving large enclosed white areas. Keep lines clear when printed at 12 mm wide. Do not add a web, texture, extra details, other motifs, text, labels, letters, numbers, logos, or watermarks.`;
+  }
   return `Transform the supplied matching full-color source image into its line-art coloring-decal version for “${plan.productName}”. Convert this exact ${design.name} icon (${design.prompt}) into clean, bold black outlines on pure white. Preserve the source silhouette, scale, angle, spacing, proportions, and every design mark exactly; this is a monochrome rendering of the same source, not a redesign. Remove all color fills and gray shading; leave large enclosed white areas that the buyer can trace or fill with nail polish. Keep the shared line weight thick enough to print clearly at 12 mm wide. Do not add or remove any element, add texture, make a scene, or add text, labels, letters, numbers, logos, or watermarks.`;
 }
 

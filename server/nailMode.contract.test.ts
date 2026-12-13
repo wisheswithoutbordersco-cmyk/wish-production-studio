@@ -4,6 +4,7 @@ import {
   NAIL_MODE_GENERATED_IMAGE_COUNT,
   NAIL_MODE_MAX_TASK_ATTEMPTS,
   NAIL_MODE_PRODUCT_PAGE_COUNT,
+  NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION,
   NAIL_MODE_STAGES,
   buildDefaultNailModePlan,
   buildNailModeColorDesignPrompt,
@@ -53,6 +54,18 @@ describe("Nail Mode pilot plan and generation contract", () => {
     expect(linePrompt).toContain("supplied matching full-color source image");
     expect(linePrompt).toContain("Preserve the source silhouette, scale, angle, spacing, proportions, and every design mark exactly");
     expect(linePrompt).toContain("Gothic rose");
+  });
+
+  it("builds a Spider-only simplification prompt without the standard preserve-every-mark constraint", () => {
+    const plan = buildDefaultNailModePlan();
+    const spiderIndex = plan.designs.findIndex(item => item.id === "spider");
+    const prompt = buildNailModeLineArtPrompt(plan, spiderIndex, true);
+    expect(prompt).toContain(NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION);
+    expect(prompt).toContain("Remove only the decorative scrollwork from the body");
+    expect(prompt).toContain("eight short, thick legs");
+    expect(prompt).toContain("12 mm wide");
+    expect(prompt).not.toContain("Do not add or remove any element");
+    expect(() => buildNailModeLineArtPrompt(plan, 0, true)).toThrow(/only available for the Spider motif/);
   });
 
   it("keeps every nail tutorial prompt scoped to its current layer and excludes future layers", () => {

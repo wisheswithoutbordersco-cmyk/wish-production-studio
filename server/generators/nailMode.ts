@@ -136,7 +136,10 @@ async function loadRecord(id: string) {
 function safeProductSlug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "nail-mode";
 }
-function sourceUrl(runId: string, taskNumber: number): string { return `/api/nail-mode/runs/${encodeURIComponent(runId)}/source/${taskNumber}`; }
+function sourceUrl(runId: string, taskNumber: number, sourceVersion = 1): string {
+  const path = `/api/nail-mode/runs/${encodeURIComponent(runId)}/source/${taskNumber}`;
+  return sourceVersion > 1 ? `${path}?v=${sourceVersion}` : path;
+}
 function pageUrl(runId: string, pageNumber: number): string { return `/api/nail-mode/runs/${encodeURIComponent(runId)}/pages/${pageNumber}`; }
 function pdfUrl(runId: string): string { return `/api/nail-mode/runs/${encodeURIComponent(runId)}/pdf`; }
 function makeTasks(plan: NailModePlan): NailModeTaskState[] {
@@ -196,7 +199,7 @@ function taskIndexForDesign(plan: NailModePlan, designId: string, kind: "color-d
   if (index < 0) throw new NailModeError("The saved image task does not match an approved nail motif.", 409);
   return kind === "color-design" ? 1 + index : 1 + NAIL_MODE_DESIGNS.length + index;
 }
-async function imageInputsForTask(state: NailModeRunState, taskIndex: number): Promise<{ prompt: string; images: ImageInput[]; size: string }> {
+async function imageInputsForTask(state: NailModeRunState, taskIndex: number, simplifySpiderBody = false): Promise<{ prompt: string; images: ImageInput[]; size: string }> {
   const task = state.tasks[taskIndex];
   if (!task) throw new NailModeError("The generation task no longer matches its approved plan.", 409);
   if (task.taskKind === "cover") return { prompt: buildNailModeCoverPrompt(state.plan), images: [], size: NAIL_MODE_COVER_IMAGE_SIZE };
@@ -210,7 +213,7 @@ async function imageInputsForTask(state: NailModeRunState, taskIndex: number): P
     const colorTask = state.tasks[colorTaskIndex];
     if (!colorTask?.reviewApproved || !colorTask.sourceVersion) throw new NailModeError("Approve the matching full-color motif before making its line-art edit.", 409);
     const bytes = await getPrivateNailModeSourceImage(state.id, colorTaskIndex + 1, colorTask.sourceVersion);
-    return { prompt: buildNailModeLineArtPrompt(state.plan, index), images: [{ bytes, mimeType: "image/png", filename: `${task.designId}-full-color-source.png` }], size: NAIL_MODE_API_IMAGE_SIZE };
+    return { prompt: buildNailModeLineArtPrompt(state.plan, index, simplifySpiderBody), images: [{ bytes, mimeType: "image/png", filename: `${task.designId}-full-color-source.png` }], size: NAIL_MODE_API_IMAGE_SIZE };
   }
   const stepIndex = state.plan.steps.findIndex(step => step.id === task.stageId);
   if (stepIndex < 0) throw new NailModeError("The nail-step task no longer matches its approved plan.", 409);
@@ -234,7 +237,30 @@ function assertTaskNumber(state: NailModeRunState, taskNumber: number): NailMode
   if (!Number.isInteger(taskNumber) || taskNumber < 1 || taskNumber > state.tasks.length) throw new NailModeError("Generation number is outside the approved Nail Mode plan.");
   return state.tasks[taskNumber - 1];
 }
-export async function generateNailModeTaskAttempt(id: string, taskNumber: number): Promise<NailModeRunState> {
+function assertSpiderReviewRetryAllowed(state: NailModeRunState, taskNumber: number, task: NailModeTaskState): void {
+  const sourceTaskIndex = taskIndexForDesign(state.plan, "spider", "color-design");
+  const sourceTask = state.tasks[sourceTaskIndex];
+  if (state.plan.productName !== "Manor Nails No. 1" || taskNumber !== 18 || task.id !== "line-spider" || task.taskKind !== "line-design" || task.designId !== "spider") {
+    throw new NailModeError("The simplified retry is only available for Spider line-art task 18 in Manor Nails No. 1.", 409, state);
+  }
+  if (state.status !== "ready" || task.status !== "complete" || task.reviewApproved || task.attempts !== 1 || task.sourceVersion !== 1) {
+    throw new NailModeError("The Spider simplification retry is available only once for its unapproved first line-art result.", 409, state);
+  }
+  if (sourceTaskIndex !== 7 || sourceTask?.id !== "color-spider" || sourceTask.taskKind !== "color-design" || sourceTask.designId !== "spider" || sourceTask.status !== "complete" || !sourceTask.reviewApproved || !sourceTask.sourceVersion) {
+    throw new NailModeError("Approve the matching full-color Spider source at task 8 before retrying its line art.", 409, state);
+  }
+  if (state.tasks.slice(0, taskNumber - 1).some(previous => previous.status !== "complete" || !previous.reviewApproved)) {
+    throw new NailModeError("Approve every image before Spider line-art task 18 before retrying.", 409, state);
+  }
+}
+export function generateNailModeTaskAttempt(id: string, taskNumber: number): Promise<NailModeRunState> {
+  return runNailModeTaskAttempt(id, taskNumber, "next");
+}
+export function retrySpiderLineArtTask(id: string, taskNumber: number): Promise<NailModeRunState> {
+  return runNailModeTaskAttempt(id, taskNumber, "spider-review-retry");
+}
+async function runNailModeTaskAttempt(id: string, taskNumber: number, mode: "next" | "spider-review-retry"): Promise<NailModeRunState> {
+  const isSpiderReviewRetry = mode === "spider-review-retry";
   const token = await acquireLease(id, taskNumber);
   const heartbeat = startHeartbeat(id, token);
   try {
@@ -243,10 +269,12 @@ export async function generateNailModeTaskAttempt(id: string, taskNumber: number
     const task = assertTaskNumber(state, taskNumber);
     if (record.stopRequested || state.status === "stopped") throw new NailModeError("The run is stopped. Resume it before generating another image.", 409, state);
     if (state.status === "failed" || task.status === "failed" || task.attempts >= NAIL_MODE_MAX_TASK_ATTEMPTS) throw new NailModeError(state.errorMessage || `This image has used its one retry. No later images will be generated.`, 409, state);
-    if (task.status === "complete") throw new NailModeError("This image is already complete. Review and approve it before continuing.", 409, state);
+    if (isSpiderReviewRetry) assertSpiderReviewRetryAllowed(state, taskNumber, task);
+    else if (task.status === "complete") throw new NailModeError("This image is already complete. Review and approve it before continuing.", 409, state);
     const nextIndex = state.tasks.findIndex(candidate => candidate.status !== "complete");
-    if (nextIndex < 0 || nextIndex !== taskNumber - 1) throw new NailModeError("Generate only the next image in the approved checklist.", 409, state);
-    if (state.tasks.slice(0, nextIndex).some(candidate => candidate.status !== "complete" || !candidate.reviewApproved)) throw new NailModeError("Approve the previous generated image before generating the next one.", 409, state);
+    const attemptTaskIndex = isSpiderReviewRetry ? taskNumber - 1 : nextIndex;
+    if (!isSpiderReviewRetry && (nextIndex < 0 || nextIndex !== taskNumber - 1)) throw new NailModeError("Generate only the next image in the approved checklist.", 409, state);
+    if (state.tasks.slice(0, attemptTaskIndex).some(candidate => candidate.status !== "complete" || !candidate.reviewApproved)) throw new NailModeError("Approve the previous generated image before generating the next one.", 409, state);
     const attempt = task.attempts + 1;
     const starting: NailModeRunState = {
       ...state, status: "running", errorMessage: null,
@@ -259,7 +287,7 @@ export async function generateNailModeTaskAttempt(id: string, taskNumber: number
     let generatedUsage: NailModeUsageRecord | undefined;
     try {
       heartbeat.assertActive();
-      const { prompt, images, size } = await imageInputsForTask(starting, nextIndex);
+      const { prompt, images, size } = await imageInputsForTask(starting, attemptTaskIndex, isSpiderReviewRetry);
       const generated = await callImageApi(prompt, images, size, attempt);
       generatedUsage = generated.usage;
       heartbeat.assertActive();
@@ -273,7 +301,7 @@ export async function generateNailModeTaskAttempt(id: string, taskNumber: number
         errorMessage: null,
         tasks: latest.tasks.map(candidate => candidate.id === task.id ? {
           ...candidate, status: "complete", reviewApproved: false, sourceVersion: attempt,
-          imageUrl: sourceUrl(id, taskNumber), usage: [...candidate.usage, generated.usage], error: undefined,
+          imageUrl: sourceUrl(id, taskNumber, attempt), usage: [...candidate.usage, generated.usage], error: undefined,
         } : candidate),
         updatedAt: new Date().toISOString(),
       };
@@ -287,18 +315,21 @@ export async function generateNailModeTaskAttempt(id: string, taskNumber: number
       const message = error instanceof Error ? error.message : "Image generation failed.";
       const failed: NailModeRunState = {
         ...latest,
-        status: latestRecord.stopRequested ? "stopped" : canRetry ? "ready" : "failed",
-        errorMessage: canRetry ? null : `Generation ${taskNumber} failed after its one retry. No later images were generated.`,
+        status: latestRecord.stopRequested ? "stopped" : isSpiderReviewRetry ? "ready" : canRetry ? "ready" : "failed",
+        errorMessage: isSpiderReviewRetry || canRetry ? null : `Generation ${taskNumber} failed after its one retry. No later images were generated.`,
         tasks: latest.tasks.map(candidate => candidate.id === task.id ? {
           ...candidate,
-          status: canRetry ? "pending" : "failed",
-          error: message,
+          status: isSpiderReviewRetry ? "complete" : canRetry ? "pending" : "failed",
+          error: isSpiderReviewRetry ? `Spider simplification retry failed: ${message}` : message,
           ...(generatedUsage ? { usage: [...candidate.usage, generatedUsage] } : {}),
         } : candidate),
         updatedAt: new Date().toISOString(),
       };
       await updateNailModeRunRecord(id, { state: failed }, { activeToken: token });
-      throw new NailModeError(canRetry ? `Image ${taskNumber} failed. Review the error, then retry this image once: ${message}` : failed.errorMessage || message, 502, failed);
+      const failureMessage = isSpiderReviewRetry
+        ? `The Spider simplification retry failed; the previous image remains saved for review: ${message}`
+        : canRetry ? `Image ${taskNumber} failed. Review the error, then retry this image once: ${message}` : failed.errorMessage || message;
+      throw new NailModeError(failureMessage, 502, failed);
     }
   } finally {
     heartbeat.stop();
@@ -321,7 +352,7 @@ export async function approveNailModeTask(id: string, taskNumber: number): Promi
     tasks: state.tasks.map(candidate => candidate.id === task.id ? { ...candidate, reviewApproved: true } : candidate),
     updatedAt: new Date().toISOString(),
   };
-  if (!await updateNailModeRunRecord(id, { state: approved }, { stopRequested: false })) throw new NailModeError("The run changed while this image was being approved. Reload its saved state.", 409, (await loadRecord(id)).state);
+  if (!await updateNailModeRunRecord(id, { state: approved }, { stopRequested: false, leaseAvailableBefore: new Date(Date.now() - RUN_LEASE_TTL_MS) })) throw new NailModeError("The run changed while this image was being approved. Reload its saved state.", 409, (await loadRecord(id)).state);
   return approved;
 }
 export async function stopNailModeRun(id: string): Promise<NailModeRunState> {

@@ -3,6 +3,7 @@ import { CheckCircle2, Circle, Download, FileImage, Loader2, Pause, Play, Sparkl
 import {
   NAIL_MODE_DESIGNS,
   NAIL_MODE_MAX_TASK_ATTEMPTS,
+  NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION,
   NAIL_MODE_STAGES,
   buildDefaultNailModePlan,
   estimateNailModeCost,
@@ -149,9 +150,17 @@ export default function NailModeGenerator() {
   const awaitingReview = tasks.find(task => task.status === "complete" && !task.reviewApproved) ?? null;
   const nextTask = tasks.find(task => task.status !== "complete") ?? null;
   const allTasksApproved = Boolean(run && tasks.length > 0 && tasks.every(task => task.status === "complete" && task.reviewApproved));
+  const spiderRetryPreview = tasks.find(task => task.id === "line-spider" && task.status === "generating" && task.attempts === 2 && task.sourceVersion === 1 && task.imageUrl) ?? null;
   const approvedCount = tasks.filter(task => task.reviewApproved).length;
   const progress = tasks.length ? Math.round(approvedCount / tasks.length * 100) : 0;
   const planLocked = Boolean(run || isApprovingPlan || isGenerating);
+  const awaitingReviewNumber = awaitingReview ? tasks.indexOf(awaitingReview) + 1 : 0;
+  const canRetrySpider = Boolean(
+    run?.status === "ready" && awaitingReview && awaitingReviewNumber === 18 && awaitingReview.id === "line-spider" &&
+    awaitingReview.taskKind === "line-design" && awaitingReview.designId === "spider" && awaitingReview.attempts === 1 &&
+    awaitingReview.sourceVersion === 1 && !awaitingReview.reviewApproved,
+  );
+  const spiderRetryOutputEstimate = estimateNailModeCost(1).estimatedRetryReserveUsd;
 
   const generateNext = async () => {
     if (!run || !nextTask || activeRef.current || isGenerating || awaitingReview) return;
@@ -165,8 +174,20 @@ export default function NailModeGenerator() {
       setError(requestError instanceof Error ? requestError.message : "Image generation failed.");
     } finally { activeRef.current = false; setIsGenerating(false); }
   };
+  const retrySpiderLineArt = async () => {
+    if (!run || !awaitingReview || !canRetrySpider || activeRef.current || isGenerating) return;
+    activeRef.current = true; setIsGenerating(true); setError(""); setMessage("Retrying only Spider line art from the approved full-color source at task 8…");
+    try {
+      const result = await request<ApiEnvelope<NailModeRunState>>(`/api/nail-mode/runs/${encodeURIComponent(run.id)}/tasks/18/retry-spider`, { method: "POST" });
+      if (!result.run) throw new Error("The Spider simplification retry returned no saved run state.");
+      updateRun(result.run); setMessage("Spider line-art attempt 2 is saved. Review the updated image; no other image was generated.");
+    } catch (requestError) {
+      if (requestError instanceof NailModeApiError && requestError.run) updateRun(requestError.run);
+      setError(requestError instanceof Error ? requestError.message : "Could not retry Spider line art.");
+    } finally { activeRef.current = false; setIsGenerating(false); }
+  };
   const approveTask = async () => {
-    if (!run || !awaitingReview || isApprovingTask || isGenerating) return;
+    if (!run || !awaitingReview || isApprovingTask || isGenerating || run.status === "running") return;
     setError(""); setMessage(`Approving ${awaitingReview.title}…`); setIsApprovingTask(true);
     try {
       const number = tasks.indexOf(awaitingReview) + 1;
@@ -219,7 +240,7 @@ export default function NailModeGenerator() {
     try { window.localStorage.removeItem(RUN_KEY); } catch { /* The saved server run remains intact. */ }
   };
   const priceEstimate = plan ? estimateNailModeCost(plan.generatedImageCount) : estimate;
-  const activePreview = awaitingReview ?? (tasks.filter(task => task.status === "complete").at(-1) ?? null);
+  const activePreview = awaitingReview ?? spiderRetryPreview ?? (tasks.filter(task => task.status === "complete").at(-1) ?? null);
   const runFailed = run?.status === "failed" || Boolean(nextTask && nextTask.status === "failed");
   const canGenerate = Boolean(run && run.status === "ready" && nextTask && !awaitingReview && !runFailed && !allTasksApproved && !isGenerating);
 
@@ -242,9 +263,16 @@ export default function NailModeGenerator() {
               {restored && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">Saved Nail Mode run restored from private storage.</div>}
               {activePreview && (
                 <div className="space-y-3 rounded-xl border-2 border-primary/30 bg-primary/5 p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{activePreview.reviewApproved ? "Last approved image" : "Review this image before continuing"}</p><p className="text-sm">{activePreview.title}</p><p className="text-xs text-muted-foreground">{describeTask(activePreview.taskKind)} · {activePreview.attempts}/{NAIL_MODE_MAX_TASK_ATTEMPTS} attempts</p></div><a className="inline-flex items-center gap-1 text-xs text-primary underline" href={activePreview.imageUrl} target="_blank" rel="noreferrer"><FileImage className="h-3.5 w-3.5" />Open source image</a></div>
+                  <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{activePreview.status === "generating" && activePreview.id === "line-spider" ? "Spider simplification retry in progress" : activePreview.reviewApproved ? "Last approved image" : "Review this image before continuing"}</p><p className="text-sm">{activePreview.title}</p><p className="text-xs text-muted-foreground">{describeTask(activePreview.taskKind)} · {activePreview.attempts}/{NAIL_MODE_MAX_TASK_ATTEMPTS} attempts</p></div><a className="inline-flex items-center gap-1 text-xs text-primary underline" href={activePreview.imageUrl} target="_blank" rel="noreferrer"><FileImage className="h-3.5 w-3.5" />Open source image</a></div>
                   {activePreview.imageUrl && <img src={activePreview.imageUrl} alt={`Generated ${activePreview.title}`} className="mx-auto max-h-[420px] max-w-full rounded-lg border bg-white object-contain" />}
-                  {awaitingReview && <Button onClick={approveTask} disabled={isApprovingTask || isGenerating}>{isApprovingTask ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}{isApprovingTask ? "Saving approval…" : `Approve ${awaitingReview.title}`}</Button>}
+                  {run.status === "running" && activePreview.id === "line-spider" && activePreview.attempts === 2 && <p className="text-xs text-muted-foreground">Spider simplification retry is running. This remains the saved first-attempt preview until attempt 2 is saved.</p>}
+                  {awaitingReview && <Button onClick={approveTask} disabled={isApprovingTask || isGenerating || run.status === "running"}>{isApprovingTask ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}{isApprovingTask ? "Saving approval…" : `Approve ${awaitingReview.title}`}</Button>}
+                  {canRetrySpider && <div className="space-y-2 rounded-lg border border-primary/20 bg-background/70 p-3">
+                    <p className="text-xs text-muted-foreground">One revision is available for Spider task 18 only. It will edit the approved full-color Spider source at task 8; no other image is requested.</p>
+                    <p className="text-xs">Prompt: “{NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION}”</p>
+                    <p className="text-xs text-muted-foreground">Estimated retry output-token reserve: {usd(spiderRetryOutputEstimate)}; excludes reference-image and text-input tokens. Returned usage is logged.</p>
+                    <Button variant="outline" onClick={() => void retrySpiderLineArt()} disabled={isGenerating || isApprovingTask || run.status !== "ready"}>{isGenerating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <WandSparkles className="mr-2 h-4 w-4" />}{isGenerating ? "Retrying Spider line art…" : "Use one retry: simplify Spider"}</Button>
+                  </div>}
                 </div>
               )}
               <div className="space-y-2">
