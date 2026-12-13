@@ -24,6 +24,7 @@ import {
   buildNailModeCoverPrompt,
   buildNailModeLineArtPrompt,
   buildNailModeMainShapeRevisionPrompt,
+  buildNailModeRoseRevisionDetailPrompt,
   buildNailModeStepPrompt,
   estimateNailModeCost,
   estimateNailModeMainShapeRevision,
@@ -378,7 +379,15 @@ async function imageInputsForTask(state: NailModeRunState, taskIndex: number, si
     const heroBytes = await getPrivateNailModeSourceImage(state.id, heroTaskIndex + 1, heroTask.sourceVersion);
     images.push({ bytes: heroBytes, mimeType: "image/png", filename: "approved-hero-motif.png" });
   }
-  return { prompt: buildNailModeStepPrompt(state.plan, stepIndex), images, size: NAIL_MODE_API_IMAGE_SIZE };
+  const isRoseRevisionDetailTask = state.revision?.kind === "main-shape-rose-reference"
+    && state.plan.productName === "Manor Nails No. 1"
+    && task.id === "step-detail"
+    && taskIndex === 24
+    && stepIndex === 3;
+  const prompt = isRoseRevisionDetailTask
+    ? buildNailModeRoseRevisionDetailPrompt(state.plan)
+    : buildNailModeStepPrompt(state.plan, stepIndex);
+  return { prompt, images, size: NAIL_MODE_API_IMAGE_SIZE };
 }
 function assertTaskNumber(state: NailModeRunState, taskNumber: number): NailModeTaskState {
   if (!Number.isInteger(taskNumber) || taskNumber < 1 || taskNumber > state.tasks.length) throw new NailModeError("Generation number is outside the approved Nail Mode plan.");

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
-import { buildDefaultNailModePlan, NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION, NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION } from "../shared/nailMode";
+import { buildDefaultNailModePlan, NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION, NAIL_MODE_ROSE_REVISION_DETAIL_INSTRUCTION, NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION } from "../shared/nailMode";
 import type { NailModeRunState } from "../shared/nailMode";
 
 const db = vi.hoisted(() => ({
@@ -305,6 +305,48 @@ describe("Nail Mode run approval gates", () => {
     expect(generated.tasks[23]).toMatchObject({ status: "complete", attempts: 1, reviewApproved: false, sourceVersion: 1 });
     expect(generated.tasks[24].status).toBe("pending");
     expect(generated.tasks[25].status).toBe("pending");
+  });
+
+  it("uses the approved rose-reference Detail prompt for task 25 after Main shape approval, while leaving Top coat pending", async () => {
+    const source = await prepareMainShapeRevisionSource();
+    const referenceBytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 132, g: 18, b: 40 } } }).jpeg().toBuffer();
+    const { run: fork } = await forkNailModeMainShapeRevision(source.id, referenceBytes, "image/jpeg");
+
+    queueImageResponse();
+    const main = await generateNailModeTaskAttempt(fork.id, 24);
+    expect(main.tasks[23]).toMatchObject({ status: "complete", reviewApproved: false, attempts: 1, sourceVersion: 1 });
+    await approveNailModeTask(fork.id, 24);
+
+    queueImageResponse();
+    const detailed = await generateNailModeTaskAttempt(fork.id, 25);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const form = fetchMock.mock.calls[1][1].body as FormData;
+    const prompt = String(form.get("prompt"));
+    expect(prompt).toContain(NAIL_MODE_ROSE_REVISION_DETAIL_INSTRUCTION);
+    expect(prompt).toContain("CURRENT STEP ONLY — Detail");
+    expect(prompt).toContain("HARD EXCLUSIONS — not applied yet: top coat");
+    expect(prompt).not.toContain("Preserve the antique ivory base, oxblood rose silhouette, stem, and leaves exactly");
+    const images = form.getAll("image[]") as File[];
+    expect(images.map(image => image.name)).toEqual(["previous-nail-step.png"]);
+    expect(storage.getSource).toHaveBeenLastCalledWith(fork.id, 24, 1);
+    expect(detailed.tasks[23]).toMatchObject({ status: "complete", reviewApproved: true, attempts: 1, sourceVersion: 1 });
+    expect(detailed.tasks[24]).toMatchObject({ status: "complete", reviewApproved: false, attempts: 1, sourceVersion: 1 });
+    expect(detailed.tasks[25]).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  it("keeps the approved plan's Detail instruction for non-revision runs", async () => {
+    const run = await createNailModeRun({ approved: true, plan: buildDefaultNailModePlan() });
+    markEarlierTasksApproved(run, 24);
+    queueImageResponse();
+
+    const detailed = await generateNailModeTaskAttempt(run.id, 25);
+
+    const form = fetchMock.mock.calls[0][1].body as FormData;
+    const prompt = String(form.get("prompt"));
+    expect(prompt).toContain(run.plan.steps[3].layerPrompt);
+    expect(prompt).not.toContain(NAIL_MODE_ROSE_REVISION_DETAIL_INSTRUCTION);
+    expect(detailed.tasks[24]).toMatchObject({ status: "complete", reviewApproved: false, attempts: 1 });
   });
 
   it("aborts before writing a fork when an approved private source image is missing", async () => {

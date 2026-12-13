@@ -4,6 +4,7 @@ export const NAIL_MODE_MAX_TASK_ATTEMPTS = 2;
 export const NAIL_MODE_SPIDER_LINE_ART_RETRY_INSTRUCTION = "Remove decorative scrollwork from the spider’s body; keep a bold, recognizable spider outline with eight short, thick legs, clear at 12 mm.";
 export const NAIL_MODE_MAX_REFERENCE_BYTES = 4 * 1024 * 1024;
 export const NAIL_MODE_MAIN_SHAPE_REVISION_INSTRUCTION = "Match the supplied rose reference: add one centered red/oxblood rose with plum accents and ivory highlights inside the flower and leaves; preserve the antique-ivory base, add no marks outside the rose, and no top-coat gloss.";
+export const NAIL_MODE_ROSE_REVISION_DETAIL_INSTRUCTION = "Preserve the approved antique-ivory nail and the existing red/oxblood rose with deep-plum accents and ivory highlights. Add only very subtle internal details to the existing rose petals and leaves, using only the red/oxblood, deep-plum, and antique-ivory palette already present. Keep every new mark inside the existing flower or leaf shapes; add nothing on the nail outside the design or on the background. Preserve the silhouette and composition. Add no surrounding marks, extra motifs, new colors, shine, gloss, reflections, or top coat.";
 export const NAIL_MODE_IMAGE_TIMEOUT_MS = 180_000;
 export const NAIL_MODE_PDF_MAX_BYTES = 20 * 1024 * 1024;
 export const NAIL_MODE_IMAGE_OUTPUT_PRICE_USD_PER_MILLION_TOKENS = 30;
@@ -304,6 +305,15 @@ export function buildNailModeStepPrompt(plan: NailModePlan, stepIndex: number): 
       ? "Use the first supplied image as the exact previous nail state and the second supplied image as the matching approved hero motif; place only that motif."
       : "Use the supplied image as the exact previous nail state; preserve its shape, base color, motif, and existing details. Change only the current step.";
   return `Create one clear printable tutorial illustration of a single fingernail in the “${plan.productName}” kit. STYLE LOCK: ${NAIL_MODE_STYLE_LOCK} HERO MOTIF: ${plan.designs.find(design => design.id === plan.heroDesignId)?.name ?? "approved motif"}. ${referenceInstruction} CURRENT STEP ONLY — ${step.title}: ${step.layerPrompt} ${hardExclusions} The full kit concept is: ${plan.lookDescription}. Do not jump ahead or infer later layers from the overall concept. Keep one nail, same camera angle and framing, plain white background, no hands, text, labels, numbering, logos, or watermark.`;
+}
+
+export function buildNailModeRoseRevisionDetailPrompt(plan: NailModePlan): string {
+  const stepIndex = plan.steps.findIndex(step => step.id === "detail");
+  if (stepIndex !== 3) throw new Error("The rose revision Detail prompt requires the approved Detail stage.");
+  const steps = plan.steps.map((step, index) => index === stepIndex
+    ? { ...step, layerPrompt: NAIL_MODE_ROSE_REVISION_DETAIL_INSTRUCTION }
+    : step);
+  return buildNailModeStepPrompt({ ...plan, steps }, stepIndex);
 }
 
 export function buildNailModeMainShapeRevisionPrompt(plan: NailModePlan): string {
