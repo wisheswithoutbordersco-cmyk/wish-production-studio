@@ -16,6 +16,7 @@ import {
   Library,
   Zap,
   ListOrdered,
+  Sparkles,
 } from "lucide-react";
 
 // Lazy load all generator components
@@ -37,6 +38,7 @@ const BatchVariantGenerator = lazy(() => import("./BatchVariantGenerator"));
 const QuickCreateGenerator = lazy(() => import("./QuickCreateGenerator"));
 const BookModeGenerator = lazy(() => import("./BookModeGenerator"));
 const MakeupMapGenerator = lazy(() => import("./MakeupMapGenerator"));
+const NailModeGenerator = lazy(() => import("./NailModeGenerator"));
 const ProductLibrary = lazy(() => import("./ProductLibrary"));
 
 function TabLoading() {
@@ -51,6 +53,7 @@ const TAB_CONFIG = [
   { id: "quick-create", label: "Quick Create", icon: Zap },
   { id: "book-mode", label: "Book Mode", icon: ListOrdered },
   { id: "makeup-map", label: "Makeup Map", icon: Layers },
+  { id: "nail-mode", label: "Nail Mode", icon: Sparkles },
   { id: "cards", label: "Cards", icon: CreditCard },
   { id: "workbooks", label: "Workbooks", icon: BookOpen },
   { id: "coloring", label: "Coloring", icon: Palette },
@@ -122,6 +125,12 @@ export default function Home() {
           <TabsContent value="makeup-map">
             <Suspense fallback={<TabLoading />}>
               <MakeupMapGenerator />
+            </Suspense>
+          </TabsContent>
+
+          <TabsContent value="nail-mode">
+            <Suspense fallback={<TabLoading />}>
+              <NailModeGenerator />
             </Suspense>
           </TabsContent>
 
