@@ -47,6 +47,8 @@ export type SizePreset =
   | "kdp-8.5x8.5"
   | "kdp-8.5x6-landscape";
 
+type QuickCreateSizePresetInput = SizePreset | "10x10-square";
+
 interface SizeDimensions {
   width: number; // pixels at 300 DPI
   height: number; // pixels at 300 DPI
@@ -315,7 +317,7 @@ export interface QuickCreateOptions {
   pageCount: number;
   branding?: BrandingOption;
   outputStyle?: QuickCreateOutputStyle;
-  sizePreset?: SizePreset;
+  sizePreset?: QuickCreateSizePresetInput;
   kdpPaperback?: boolean;
   kdpTrimPreset?: KdpTrimPreset;
   kdpPageSide?: KdpPageSide;
@@ -639,9 +641,13 @@ export function normalizeQuickCreateOptions(
       throw new Error("KDP page side is invalid");
     }
   }
+  // Quick Create's browser option uses `10x10-square`; normalize it to the
+  // canonical server preset. Keep this alias for already-open client sessions.
+  const requestedSizePreset =
+    options.sizePreset === "10x10-square" ? "square" : options.sizePreset;
   const sizePreset: SizePreset = kdpPaperback
     ? KDP_SIZE_PRESETS[kdpTrimPreset]
-    : options.sizePreset || "8.5x11-portrait";
+    : requestedSizePreset || "8.5x11-portrait";
   if (!kdpPaperback && !Object.hasOwn(SIZE_PRESETS, sizePreset)) {
     throw new Error("Page size preset is invalid");
   }

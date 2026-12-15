@@ -47,6 +47,18 @@ function options(
   };
 }
 
+describe("Quick Create size preset normalization", () => {
+  it("accepts the Square UI id and normalizes it to the canonical server preset", () => {
+    expect(quickCreateUi).toContain(
+      '{ id: "10x10-square", label: "Square (10×10)"'
+    );
+    const normalized = normalizeQuickCreateOptions(
+      options([reference(1)], { sizePreset: "10x10-square" })
+    );
+    expect(normalized.sizePreset).toBe("square");
+  });
+});
+
 describe("Quick Create ten-image ordered process references", () => {
   it("accepts each active count from one through ten and forces one diagram page", () => {
     for (let count = 1; count <= 10; count++) {
