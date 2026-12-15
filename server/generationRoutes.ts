@@ -5,6 +5,7 @@
  * GET /api/generate/job/:id - Poll job status (triggers chunk generation)
  * POST /api/upload-image - Upload an image (base64) to storage
  */
+import { randomUUID } from "node:crypto";
 import { Router, Request, Response } from "express";
 import { BOOK_MODE_MAX_PAGE_ATTEMPTS } from "@shared/bookMode";
 import { getJob, getJobPublicState } from "./jobs";
@@ -38,6 +39,16 @@ import {
 } from "./generators/bookMode";
 
 export const generationRouter = Router();
+
+function redactSensitiveText(value: string): string {
+  return value
+    .replace(/\bBearer\s+[^\s"'`]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk|rk|r8|fal)[-_][A-Za-z0-9_-]{12,}\b/gi, "[REDACTED]")
+    .replace(
+      /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|authorization)\s*[:=]\s*)["']?[^\s"'`,;]+/gi,
+      "$1[REDACTED]"
+    );
+}
 
 function sendBookModeError(res: Response, error: unknown): void {
   if (error instanceof BookModeStoreError) {
@@ -295,11 +306,25 @@ generationRouter.get("/api/quick-create/recent", async (_req: Request, res: Resp
 });
 
 generationRouter.post("/api/generate/quick-create", async (req: Request, res: Response) => {
+  const requestId = randomUUID();
   try {
     const jobId = createQuickCreateJob(req.body);
     res.json({ jobId });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to create job" });
+    const errorName = error instanceof Error ? error.name : "NonErrorThrow";
+    const errorMessage = redactSensitiveText(
+      error instanceof Error ? error.message : String(error)
+    );
+    const stack =
+      error instanceof Error && error.stack ? redactSensitiveText(error.stack) : undefined;
+    console.error("Quick Create job creation failed", {
+      requestId,
+      route: "/api/generate/quick-create",
+      errorName,
+      errorMessage,
+      ...(stack ? { stack } : {}),
+    });
+    res.status(500).json({ error: "Failed to create job", requestId });
   }
 });
 

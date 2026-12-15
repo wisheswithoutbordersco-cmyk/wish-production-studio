@@ -96,7 +96,13 @@ export function useGenerationJob(): UseGenerationJobReturn {
       });
 
       if (!response.ok) {
-        throw new Error(`Failed to create job: ${response.status}`);
+        const errorBody = (await response.json().catch(() => null)) as
+          | { requestId?: unknown }
+          | null;
+        const requestId =
+          typeof errorBody?.requestId === "string" ? errorBody.requestId : null;
+        const reference = requestId ? ` (reference ${requestId})` : "";
+        throw new Error(`Failed to create job: ${response.status}${reference}`);
       }
 
       const { jobId } = await response.json();
